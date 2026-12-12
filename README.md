@@ -52,5 +52,5 @@ npm test
 
 ## Developer
 
-- **Developer:** Mr. Hafez Rahim
+- **Developer:** Mr. Hafeez Raheem
 - **Phone:** +20 100 741 9344

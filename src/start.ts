@@ -1,7 +1,13 @@
 import { createStart, createCsrfMiddleware, createMiddleware } from "@tanstack/react-start";
 
 import { renderErrorPage } from "./lib/error-page";
+import { applySecurityHeaders } from "./lib/security";
 import { attachSupabaseAuth } from "@/integrations/supabase/auth-attacher";
+
+const securityHeadersMiddleware = createMiddleware().server(async ({ next, request }) => {
+  const response = await next();
+  return response instanceof Response ? applySecurityHeaders(response, request) : response;
+});
 
 const errorMiddleware = createMiddleware().server(async ({ next }) => {
   try {
@@ -29,5 +35,5 @@ const csrfMiddleware = createCsrfMiddleware({
 // client sendContext is unvalidated input. Append to these arrays, never replace them.
 export const startInstance = createStart(() => ({
   functionMiddleware: [attachSupabaseAuth],
-  requestMiddleware: [errorMiddleware, csrfMiddleware],
+  requestMiddleware: [securityHeadersMiddleware, errorMiddleware, csrfMiddleware],
 }));
