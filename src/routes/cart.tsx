@@ -1,9 +1,12 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { Banknote, Check, CheckCircle2, CreditCard, Lock, MapPin, ReceiptText, ShoppingBag, Trash2, User, Wallet } from "lucide-react";
-import { useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Price, QtyStepper } from "@/components/site/Shared";
-import { applyCoupon, DELIVERY_FEE, paymentLabels, statusLabels, type Order } from "@/lib/data";
+import { ApiProblemError, fromMinor, isNetworkError } from "@/lib/api/client";
+import { storefrontApi, type ApiDeliveryZone, type ApiSiteConfig, type CartQuoteResponse } from "@/lib/api/storefront";
+import { applyCoupon, DELIVERY_FEE, paymentLabels, statusLabels, type Order, type OrderStatus } from "@/lib/data";
 import { useStore } from "@/lib/store";
 import { img } from "@/lib/images";
 
@@ -34,12 +37,73 @@ function CartPage() {
   const [errors, setErrors] = useState<Partial<Record<"name" | "phone" | "email" | "governorate" | "area" | "address", string>>>({});
   const [submitting, setSubmitting] = useState(false);
   const [order, setOrder] = useState<Order | null>(null);
+  const [siteConfig, setSiteConfig] = useState<ApiSiteConfig | null>(null);
+  const [zones, setZones] = useState<ApiDeliveryZone[]>([]);
+  const [gov, setGov] = useState("");
+  const [area, setArea] = useState("");
+  const [slot, setSlot] = useState<"asap" | "12-15" | "15-18" | "18-21">("asap");
+  const [quote, setQuote] = useState<CartQuoteResponse | null>(null);
+  const idempotencyKeyRef = useRef<string>(crypto.randomUUID());
 
-  const subtotal = cart.reduce((s, c) => s + c.unitPrice * c.qty, 0);
+  useEffect(() => {
+    idempotencyKeyRef.current = crypto.randomUUID();
+  }, [cart]);
+
+  useEffect(() => {
+    let cancelled = false;
+    storefrontApi
+      .getSiteConfig()
+      .then((cfg) => {
+        if (cancelled) return;
+        setSiteConfig(cfg);
+        setZones(cfg.deliveryZones ?? []);
+        if (!cfg.payments[payment]) {
+          const fallback = (["cod", "card", "wallet"] as const).find((k) => cfg.payments[k]);
+          if (fallback) setPayment(fallback);
+        }
+      })
+      .catch(() => {
+        /* offline fallback */
+      });
+    return () => { cancelled = true; };
+  }, []);
+
+  const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  const selectedZone = zones.find((z) => z.city === gov && z.district === area) ?? zones.find((z) => z.city === gov);
+
+  useEffect(() => {
+    if (!cart.length || !cart.every((c) => uuidRegex.test(c.productId))) {
+      setQuote(null);
+      return;
+    }
+    let cancelled = false;
+    storefrontApi
+      .quoteCart({
+        items: cart.map((c) => ({
+          productId: c.productId,
+          ...(c.sizeId ? { sizeId: c.sizeId } : {}),
+          ...(c.weightId ? { weightId: c.weightId } : {}),
+          addonIds: c.addonIds ?? [],
+          qty: c.qty,
+        })),
+        ...(coupon ? { couponCode: coupon.code } : {}),
+        ...(selectedZone ? { zoneId: selectedZone.id } : {}),
+      })
+      .then((q) => {
+        if (!cancelled) {
+          setQuote(q);
+          if (q.coupon && !q.coupon.applied && q.coupon.error) setCouponErr(q.coupon.error);
+        }
+      })
+      .catch(() => { /* fallback to local calc */ });
+    return () => { cancelled = true; };
+  }, [cart, coupon, selectedZone?.id]);
+
+  const subtotal = quote ? fromMinor(quote.totals.subtotalMinor) : cart.reduce((s, c) => s + c.unitPrice * c.qty, 0);
   const discount = coupon ? applyCoupon(coupon.code, subtotal, coupons) : null;
-  const disc = discount && discount.ok ? discount.discount : 0;
-  const delivery = cart.length ? DELIVERY_FEE : 0;
-  const total = subtotal + delivery - disc;
+  const disc = quote ? fromMinor(quote.totals.discountMinor) : (discount && discount.ok ? discount.discount : 0);
+  const delivery = quote ? fromMinor(quote.totals.deliveryMinor) : (cart.length ? (selectedZone ? fromMinor(selectedZone.deliveryCostMinor) : DELIVERY_FEE) : 0);
+  const total = quote ? fromMinor(quote.totals.totalMinor) : subtotal + delivery - disc;
 
   const tryCoupon = () => {
     const r = applyCoupon(code, subtotal, coupons);
@@ -62,10 +126,88 @@ function CartPage() {
     if (Object.keys(errs).length) return;
     setSubmitting(true);
     setStep(2);
+
+    const branchObj = branches.find((b) => b.id === v("branch"));
+    const canSendToApi = cart.every((c) => uuidRegex.test(c.productId)) && branchObj && uuidRegex.test(branchObj.id);
+
+    if (canSendToApi) {
+      void (async () => {
+        try {
+          const allZones = zones.length ? zones : (await storefrontApi.getDeliveryZones()).data;
+          const matchedZone =
+            allZones.find((z) => z.city === v("governorate") && z.district === v("area")) ??
+            allZones.find((z) => z.city === v("governorate")) ??
+            allZones[0];
+          if (!matchedZone) throw new Error("لا توجد منطقة توصيل متاحة");
+
+          const created = await storefrontApi.createOrder(
+            {
+              customer: { name: v("name"), phone: v("phone"), ...(v("email") ? { email: v("email") } : {}) },
+              delivery: { zoneId: matchedZone.id, address: v("address"), branchId: branchObj.id, slot },
+              ...(v("notes") ? { notes: v("notes") } : {}),
+              paymentMethod: payment,
+              items: cart.map((c) => ({
+                productId: c.productId,
+                ...(c.sizeId ? { sizeId: c.sizeId } : {}),
+                ...(c.weightId ? { weightId: c.weightId } : {}),
+                addonIds: c.addonIds ?? [],
+                qty: c.qty,
+              })),
+              ...(coupon ? { couponCode: coupon.code } : {}),
+              captchaToken: "local-dev",
+            },
+            idempotencyKeyRef.current,
+          );
+
+          const mappedOrder: Order = {
+            id: created.orderNumber,
+            customer: v("name"),
+            phone: v("phone"),
+            email: v("email"),
+            governorate: v("governorate"),
+            area: v("area"),
+            address: v("address"),
+            branch: branchObj.name,
+            payment,
+            items: cart.map(({ key: _k, ...c }) => c),
+            subtotal: fromMinor(created.totals.subtotalMinor),
+            delivery: fromMinor(created.totals.deliveryMinor),
+            discount: fromMinor(created.totals.discountMinor),
+            total: fromMinor(created.totals.totalMinor),
+            status: (created.status as OrderStatus) || "new",
+            source: "website",
+            createdAt: created.createdAt,
+            history: [{ status: "new", at: created.createdAt, by: "العميل" }],
+          };
+          setOrder(mappedOrder);
+          setStep(3);
+          setSubmitting(false);
+          window.scrollTo({ top: 0 });
+          return;
+        } catch (err) {
+          if (!isNetworkError(err)) {
+            toast.error(err instanceof ApiProblemError ? err.messageAr : "تعذر إتمام الطلب");
+            setSubmitting(false);
+            setStep(1);
+            return;
+          }
+        }
+        // Fallback to local order if backend went offline
+        const o = placeOrder({
+          customer: v("name"), phone: v("phone"), email: v("email"), governorate: v("governorate"), area: v("area"), address: v("address"),
+          branch: branchObj?.name ?? "", payment,
+          items: cart.map(({ key: _k, ...c }) => c), subtotal, delivery, discount: disc, total, source: "website",
+        });
+        setOrder(o); setStep(3); setSubmitting(false);
+        window.scrollTo({ top: 0 });
+      })();
+      return;
+    }
+
     setTimeout(() => {
       const o = placeOrder({
         customer: v("name"), phone: v("phone"), email: v("email"), governorate: v("governorate"), area: v("area"), address: v("address"),
-        branch: branches.find((b) => b.id === v("branch"))?.name ?? "", payment,
+        branch: branchObj?.name ?? "", payment,
         items: cart.map(({ key: _k, ...c }) => c), subtotal, delivery, discount: disc, total, source: "website",
       });
       setOrder(o); setStep(3); setSubmitting(false);
@@ -199,23 +341,60 @@ function CartPage() {
               </Card>
               <Card icon={<MapPin />} title="بيانات التوصيل">
                 <div className="grid gap-4 sm:grid-cols-2">
-                  <F label="المحافظة" err={errors.governorate}><select name="governorate" aria-invalid={!!errors.governorate} className={field} defaultValue=""><option value="" disabled>اختر المحافظة</option><option>القاهرة</option><option>الجيزة</option></select></F>
-                  <F label="المنطقة" err={errors.area}><select name="area" aria-invalid={!!errors.area} className={field} defaultValue=""><option value="" disabled>اختر المنطقة</option>{["التحرير", "مدينة نصر", "مصر الجديدة", "الدقي", "المهندسين", "الهرم"].map((a) => <option key={a}>{a}</option>)}</select></F>
+                  <F label="المحافظة" err={errors.governorate}>
+                    <select
+                      name="governorate"
+                      aria-invalid={!!errors.governorate}
+                      className={field}
+                      value={gov}
+                      onChange={(e) => { setGov(e.target.value); setArea(""); }}
+                    >
+                      <option value="" disabled>اختر المحافظة</option>
+                      {(zones.length ? Array.from(new Set(zones.map((z) => z.city))) : ["القاهرة", "الجيزة"]).map((c) => (
+                        <option key={c} value={c}>{c}</option>
+                      ))}
+                    </select>
+                  </F>
+                  <F label="المنطقة" err={errors.area}>
+                    <select
+                      name="area"
+                      aria-invalid={!!errors.area}
+                      className={field}
+                      value={area}
+                      onChange={(e) => setArea(e.target.value)}
+                    >
+                      <option value="" disabled>اختر المنطقة</option>
+                      {(zones.length
+                        ? zones.filter((z) => !gov || z.city === gov).map((z) => z.district)
+                        : ["التحرير", "مدينة نصر", "مصر الجديدة", "الدقي", "المهندسين", "الهرم"]
+                      ).map((a) => <option key={a} value={a}>{a}</option>)}
+                    </select>
+                  </F>
                   <F label="العنوان بالتفصيل" err={errors.address} full><input name="address" placeholder="الشارع، رقم المبنى، الدور، الشقة" aria-invalid={!!errors.address} className={field} /></F>
                   <F label="الفرع"><select name="branch" className={field}>{branches.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}</select></F>
-                  <F label="موعد التوصيل"><select name="slot" className={field}><option>في أقرب وقت</option><option>12:00 - 3:00 م</option><option>3:00 - 6:00 م</option><option>6:00 - 9:00 م</option></select></F>
+                  <F label="موعد التوصيل">
+                    <select name="slot" value={slot} onChange={(e) => setSlot(e.target.value as typeof slot)} className={field}>
+                      <option value="asap">في أقرب وقت</option>
+                      <option value="12-15">12:00 - 3:00 م</option>
+                      <option value="15-18">3:00 - 6:00 م</option>
+                      <option value="18-21">6:00 - 9:00 م</option>
+                    </select>
+                  </F>
                   <F label="ملاحظات إضافية (اختياري)" full><textarea name="notes" rows={3} placeholder="أي ملاحظات خاصة بالطلب أو التوصيل" className={`${field} h-auto py-3`} /></F>
                 </div>
               </Card>
               <Card icon={<CreditCard />} title="طريقة الدفع">
                 <div className="grid gap-3 sm:grid-cols-3">
-                  {([["cod", "الدفع عند الاستلام", "ادفع نقداً عند استلام الطلب", Banknote], ["card", "بطاقة بنكية", "Visa / Mastercard", CreditCard], ["wallet", "محفظة إلكترونية", "فودافون كاش، أورانج كاش...", Wallet]] as const).map(([id, t, s, I]) => (
-                    <label key={id} className={`relative flex cursor-pointer flex-col items-center rounded-xl border-2 p-4 text-center ${payment === id ? "border-gold bg-secondary" : "border-border bg-card"}`}>
-                      <input type="radio" name="payment" className="sr-only" checked={payment === id} onChange={() => setPayment(id)} />
-                      {payment === id && <Check className="absolute right-2 top-2 h-5 w-5 rounded-full bg-gold p-0.5 text-brown-deep" />}
-                      <I className="h-8 w-8 text-gold" /><b className="mt-2">{t}</b><span className="text-xs text-muted-foreground">{s}</span>
-                    </label>
-                  ))}
+                  {([["cod", "الدفع عند الاستلام", "ادفع نقداً عند استلام الطلب", Banknote], ["card", "بطاقة بنكية", "Visa / Mastercard", CreditCard], ["wallet", "محفظة إلكترونية", "فودافون كاش، أورانج كاش...", Wallet]] as const).map(([id, t, s, I]) => {
+                    const enabled = siteConfig ? siteConfig.payments[id] : true;
+                    return (
+                      <label key={id} className={`relative flex flex-col items-center rounded-xl border-2 p-4 text-center ${!enabled ? "cursor-not-allowed opacity-45" : "cursor-pointer"} ${payment === id ? "border-gold bg-secondary" : "border-border bg-card"}`}>
+                        <input type="radio" name="payment" className="sr-only" disabled={!enabled} checked={payment === id} onChange={() => enabled && setPayment(id)} />
+                        {payment === id && <Check className="absolute right-2 top-2 h-5 w-5 rounded-full bg-gold p-0.5 text-brown-deep" />}
+                        <I className="h-8 w-8 text-gold" /><b className="mt-2">{t}</b><span className="text-xs text-muted-foreground">{enabled ? s : "غير متاح حالياً"}</span>
+                      </label>
+                    );
+                  })}
                 </div>
                 {payment !== "cod" && <p className="mt-3 text-xs text-muted-foreground">سيتم تحويلك لبوابة الدفع الآمنة — لا نقوم بتخزين بيانات البطاقة.</p>}
               </Card>

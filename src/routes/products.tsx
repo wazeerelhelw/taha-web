@@ -1,10 +1,10 @@
 import { createFileRoute, Outlet, useMatchRoute, useNavigate } from "@tanstack/react-router";
-import { Crown, Search, Sparkles, Star, Tag } from "lucide-react";
-import { useMemo, useState } from "react";
+import { Crown, Search, Sparkles, Star, Tag, X } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
 import { CategoryStrip, FeaturesStrip, PageBanner } from "@/components/site/Shared";
 import { ProductCard } from "@/components/site/ProductCard";
 import { Slider } from "@/components/ui/slider";
-import { categories } from "@/lib/data";
+import { categories, matchesProductSearch } from "@/lib/data";
 import { img } from "@/lib/images";
 import { useStore } from "@/lib/store";
 
@@ -39,17 +39,23 @@ function ProductsPage() {
   const [sort, setSort] = useState("default");
   const [term, setTerm] = useState(q ?? "");
 
+  useEffect(() => {
+    setTerm(q ?? "");
+  }, [q]);
+
+  const activeQuery = term.trim() || q || "";
+
   const list = useMemo(() => {
     let l = products.filter((p) => p.price >= price[0] && p.price <= price[1]);
     if (cat) l = l.filter((p) => p.category === cat || (cat === "offers" && p.tags.includes("offer")));
-    if (q) l = l.filter((p) => p.name.includes(q) || p.description.includes(q));
+    if (activeQuery) l = l.filter((p) => matchesProductSearch(p, activeQuery));
     if (tags.length) l = l.filter((p) => tags.some((t) => p.tags.includes(t as never)));
     if (sizes.length) l = l.filter((p) => sizes.includes(p.unit) || p.weights?.some((w) => sizes.includes(w)));
     if (sort === "asc") l = [...l].sort((a, b) => a.price - b.price);
     if (sort === "desc") l = [...l].sort((a, b) => b.price - a.price);
     if (sort === "stock") l = [...l].sort((a, b) => Number(b.stock > 0) - Number(a.stock > 0));
     return l;
-  }, [products, price, cat, q, tags, sizes, sort]);
+  }, [products, price, cat, activeQuery, tags, sizes, sort]);
   const toggle = (arr: string[], set: (v: string[]) => void, v: string) => set(arr.includes(v) ? arr.filter((x) => x !== v) : [...arr, v]);
   const eastern = list.filter((p) => p.group === "eastern");
   const western = list.filter((p) => p.group === "western");
@@ -62,8 +68,20 @@ function ProductsPage() {
         <div className="order-2">
           <div className="mb-4 flex flex-wrap items-center gap-3">
             <form className="relative flex-1" onSubmit={(e) => { e.preventDefault(); navigate({ search: { cat, q: term.trim() || undefined } }); }}>
-              <input value={term} onChange={(e) => setTerm(e.target.value)} placeholder="ابحث في المنتجات..." aria-label="بحث" className="h-11 w-full rounded-xl border border-border bg-card px-4 pl-10 text-sm outline-none focus:ring-2 focus:ring-ring" />
-              <Search className="absolute left-3 top-1/2 h-5 w-5 -translate-y-1/2 text-muted-foreground" />
+              <input value={term} onChange={(e) => setTerm(e.target.value)} placeholder="ابحث في المنتجات..." aria-label="بحث" className="h-11 w-full rounded-xl border border-border bg-card px-4 pl-16 text-sm outline-none focus:ring-2 focus:ring-ring" />
+              {term && (
+                <button
+                  type="button"
+                  aria-label="مسح البحث"
+                  onClick={() => { setTerm(""); navigate({ search: { cat, q: undefined } }); }}
+                  className="absolute left-10 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              )}
+              <button type="submit" aria-label="تطبيق البحث" className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-brown">
+                <Search className="h-5 w-5" />
+              </button>
             </form>
             <select value={sort} onChange={(e) => setSort(e.target.value)} aria-label="ترتيب" className="h-11 rounded-xl border border-border bg-card px-3 text-sm">
               <option value="default">الترتيب الافتراضي</option>

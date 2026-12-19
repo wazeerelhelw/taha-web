@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { ArrowRight, Check, Download, MapPin, Phone, Printer, User, XCircle } from "lucide-react";
 import { toast } from "sonner";
@@ -15,6 +16,9 @@ import {
 } from "@/lib/data";
 import { img } from "@/lib/images";
 import { useStore } from "@/lib/store";
+import { adminApi } from "@/lib/api/admin";
+import { ApiProblemError, fromMinor, getAccessToken, isNetworkError } from "@/lib/api/client";
+import { onWsInvalidate } from "@/lib/api/ws";
 
 export const Route = createFileRoute("/admin/orders/$id")({
   head: ({ params }) => ({
@@ -37,7 +41,7 @@ function loadImage(src: string): Promise<HTMLImageElement | null> {
   });
 }
 
-async function downloadOrderReceipt(o: Order) {
+async function downloadOrderReceipt(o: Order, contactInfo = contact) {
   if (document.fonts?.ready) {
     try {
       await document.fonts.ready;
@@ -172,7 +176,7 @@ async function downloadOrderReceipt(o: Order) {
 
   ctx.fillStyle = "rgba(242, 222, 192, 0.72)";
   ctx.font = `500 11.5px ${FONT}`;
-  ctx.fillText(`${contact.phone}  •  ${contact.web}`, brandTextX, CARD_Y + 98);
+  ctx.fillText(`${contactInfo.phone}  •  ${contactInfo.web}`, brandTextX, CARD_Y + 98);
 
   // Invoice badge (Left side in RTL)
   ctx.textAlign = "left";
@@ -449,7 +453,7 @@ async function downloadOrderReceipt(o: Order) {
   // Footer contact strip
   ctx.fillStyle = "#6e5d4b";
   ctx.font = `600 12px ${FONT}`;
-  ctx.fillText(`${contact.web}   •   ${contact.email}   •   ${contact.phone}`, W / 2, y + 26);
+  ctx.fillText(`${contactInfo.web}   •   ${contactInfo.email}   •   ${contactInfo.phone}`, W / 2, y + 26);
   ctx.fillStyle = "#9c8b78";
   ctx.font = `500 10.5px ${FONT}`;
   ctx.fillText(`تم إصدار الإيصال إلكترونياً — ${new Date().toLocaleString("ar-EG")}`, W / 2, y + 48);
@@ -466,10 +470,142 @@ async function downloadOrderReceipt(o: Order) {
   URL.revokeObjectURL(url);
 }
 
+function mapApiOrder(raw: Record<string, unknown>): {
+  order: Order;
+  version?: number;
+  allowedTransitions?: OrderStatus[];
+} {
+  const totals = (raw["totals"] as Record<string, unknown> | undefined) ?? {};
+  const branch = (raw["branch"] as Record<string, unknown> | undefined) ?? {};
+  const itemsRaw = Array.isArray(raw["items"]) ? (raw["items"] as Record<string, unknown>[]) : [];
+  const historyRaw = Array.isArray(raw["history"]) ? (raw["history"] as Record<string, unknown>[]) : [];
+  const totalMinor = typeof totals["totalMinor"] === "number" ? totals["totalMinor"] : (Number(raw["totalMinor"]) || 0);
+  const subtotalMinor = typeof totals["subtotalMinor"] === "number" ? totals["subtotalMinor"] : totalMinor;
+  const deliveryMinor = typeof totals["deliveryMinor"] === "number" ? totals["deliveryMinor"] : 0;
+  const discountMinor = typeof totals["discountMinor"] === "number" ? totals["discountMinor"] : 0;
+
+  const order: Order = {
+    id: String(raw["orderNumber"] || raw["id"] || ""),
+    customer: String(raw["customerName"] || raw["customer"] || ""),
+    phone: String(raw["phone"] || ""),
+    ...(raw["email"] ? { email: String(raw["email"]) } : {}),
+    governorate: String(raw["governorate"] || "القاهرة"),
+    area: String(raw["area"] || ""),
+    address: String(raw["address"] || ""),
+    branch: String(branch["name"] || raw["branchName"] || raw["branchId"] || ""),
+    payment: (raw["paymentMethod"] || raw["payment"] || "cod") as Order["payment"],
+    source: (raw["source"] || "web") as Order["source"],
+    status: (raw["status"] || "pending") as OrderStatus,
+    ...(raw["notes"] ? { notes: String(raw["notes"]) } : {}),
+    ...(raw["couponCode"] ? { coupon: String(raw["couponCode"]) } : {}),
+    subtotal: fromMinor(subtotalMinor),
+    delivery: fromMinor(deliveryMinor),
+    discount: fromMinor(discountMinor),
+    total: fromMinor(totalMinor),
+    createdAt: String(raw["createdAt"] || new Date().toISOString()),
+    items: itemsRaw.map((it) => {
+      const qty = Number(it["qty"] || it["quantity"] || 1);
+      const unitMinor = typeof it["unitMinor"] === "number" ? it["unitMinor"] : (Number(it["unitPriceMinor"]) || 0);
+      const variant = it["variant"] ? String(it["variant"]) : it["size"] ? String(it["size"]) : undefined;
+      return {
+        productId: String(it["productId"] || ""),
+        name: String(it["productName"] || it["name"] || ""),
+        image: String(it["imageUrl"] || it["image"] || img.mixed),
+        variant: variant ?? "",
+        qty,
+        unitPrice: fromMinor(unitMinor),
+      };
+    }),
+    history: historyRaw.map((h) => ({
+      status: (h["status"] || "pending") as OrderStatus,
+      at: String(h["createdAt"] || h["at"] || ""),
+      by: String(h["actorName"] || h["by"] || "النظام"),
+    })),
+  };
+
+  return {
+    order,
+    ...(typeof raw["version"] === "number" ? { version: raw["version"] } : {}),
+    ...(Array.isArray(raw["allowedTransitions"])
+      ? { allowedTransitions: raw["allowedTransitions"] as OrderStatus[] }
+      : {}),
+  };
+}
+
 function AdminOrderDetails() {
   const { id } = Route.useParams();
-  const { orders, setOrderStatus } = useStore();
-  const o = orders.find((x) => x.id === id);
+  const { orders, setOrderStatus, siteContact } = useStore();
+  const localOrder = orders.find((x) => x.id === id);
+
+  const [apiOrder, setApiOrder] = useState<Order | null>(null);
+  const [apiVersion, setApiVersion] = useState<number | undefined>(undefined);
+  const [allowedTransitions, setAllowedTransitions] = useState<OrderStatus[] | undefined>(undefined);
+  const [loadingApi, setLoadingApi] = useState<boolean>(() => Boolean(getAccessToken("staff")));
+  const [updatingStatus, setUpdatingStatus] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    const loadOrder = async () => {
+      if (!getAccessToken("staff")) {
+        setLoadingApi(false);
+        return;
+      }
+      setLoadingApi(true);
+      try {
+        const res = await adminApi.getOrder(id);
+        if (!active) return;
+        const mapped = mapApiOrder(res.data);
+        setApiOrder(mapped.order);
+        setApiVersion(mapped.version);
+        setAllowedTransitions(mapped.allowedTransitions);
+      } catch (err) {
+        if (!active) return;
+        if (!isNetworkError(err)) {
+          // If id was orderNumber instead of UUID, try listing orders to resolve UUID
+          try {
+            const list = await adminApi.listOrders({ q: id, limit: 10 });
+            const found = (list.data as Record<string, unknown>[]).find(
+              (row) => String(row["id"]) === id || String(row["orderNumber"]) === id,
+            );
+            if (found && found["id"]) {
+              const res2 = await adminApi.getOrder(String(found["id"]));
+              if (!active) return;
+              const mapped = mapApiOrder(res2.data);
+              setApiOrder(mapped.order);
+              setApiVersion(mapped.version);
+              setAllowedTransitions(mapped.allowedTransitions);
+              return;
+            }
+          } catch {
+            // Fall through to local store
+          }
+        }
+      } finally {
+        if (active) setLoadingApi(false);
+      }
+    };
+    void loadOrder();
+    const handler = () => void loadOrder();
+    window.addEventListener("abutaha-staff-ready", handler);
+    const unsubWs = onWsInvalidate(["orders"], () => {
+      if (getAccessToken("staff")) void loadOrder();
+    });
+    return () => {
+      active = false;
+      window.removeEventListener("abutaha-staff-ready", handler);
+      unsubWs();
+    };
+  }, [id]);
+
+  const o = apiOrder ?? localOrder;
+
+  if (loadingApi && !o) {
+    return (
+      <div className="rounded-2xl border border-border bg-card p-10 text-center shadow-card">
+        <p className="text-sm font-bold text-muted-foreground">جاري تحميل تفاصيل الطلب...</p>
+      </div>
+    );
+  }
 
   if (!o) {
     return (
@@ -487,8 +623,38 @@ function AdminOrderDetails() {
 
   const idx = statusFlow.indexOf(o.status);
 
-  const handleStatusChange = (next: OrderStatus) => {
-    if (next === o.status) return;
+  const handleStatusChange = async (next: OrderStatus) => {
+    if (next === o.status || updatingStatus) return;
+    if (getAccessToken("staff") && apiOrder) {
+      setUpdatingStatus(true);
+      try {
+        const res = await adminApi.transitionOrderStatus(
+          id,
+          next,
+          undefined,
+          apiVersion !== undefined ? String(apiVersion) : undefined,
+        );
+        const mapped = mapApiOrder(res);
+        setApiOrder(mapped.order);
+        setApiVersion(mapped.version);
+        setAllowedTransitions(mapped.allowedTransitions);
+        setOrderStatus(o.id, next);
+        toast.success(`تم تحديث حالة الطلب #${o.id} إلى "${statusLabels[next]}"`);
+      } catch (err) {
+        if (err instanceof ApiProblemError) {
+          toast.error(err.messageAr || "تعذر تحديث حالة الطلب");
+        } else if (isNetworkError(err)) {
+          setOrderStatus(o.id, next);
+          setApiOrder((prev) => (prev ? { ...prev, status: next } : prev));
+          toast.success(`تم تحديث حالة الطلب #${o.id} محلياً إلى "${statusLabels[next]}"`);
+        } else {
+          toast.error("حدث خطأ أثناء تحديث حالة الطلب");
+        }
+      } finally {
+        setUpdatingStatus(false);
+      }
+      return;
+    }
     setOrderStatus(o.id, next);
     toast.success(`تم تحديث حالة الطلب #${o.id} إلى "${statusLabels[next]}"`);
   };
@@ -512,19 +678,26 @@ function AdminOrderDetails() {
           <select
             aria-label="تحديث حالة الطلب"
             value={o.status}
-            onChange={(e) => handleStatusChange(e.target.value as OrderStatus)}
+            disabled={updatingStatus}
+            onChange={(e) => void handleStatusChange(e.target.value as OrderStatus)}
             className={`${inputCls} h-10 rounded-xl font-bold`}
           >
-            {Object.entries(statusLabels).map(([k, v]) => (
-              <option key={k} value={k}>{v}</option>
-            ))}
+            {Object.entries(statusLabels).map(([k, v]) => {
+              const disabledOpt =
+                allowedTransitions && k !== o.status && !allowedTransitions.includes(k as OrderStatus);
+              return (
+                <option key={k} value={k} disabled={disabledOpt}>
+                  {v}
+                </option>
+              );
+            })}
           </select>
           <Button
             type="button"
             variant="gold"
             className="h-10 rounded-xl"
             onClick={async () => {
-              await downloadOrderReceipt(o);
+              await downloadOrderReceipt(o, siteContact);
               toast.success(`تم تحميل إيصال الطلب #${o.id} بصيغة PNG`);
             }}
           >

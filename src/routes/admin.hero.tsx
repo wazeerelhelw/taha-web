@@ -1,6 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { ArrowDown, ArrowUp, Pencil, Plus, RotateCcw, Trash2 } from "lucide-react";
-import { useState, type FormEvent } from "react";
+import { ArrowDown, ArrowUp, Pencil, Plus, RotateCcw, Trash2, Upload } from "lucide-react";
+import { useCallback, useEffect, useState, type ChangeEvent, type FormEvent } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
@@ -9,6 +9,8 @@ import { inputCls, PageHead, Panel } from "@/components/admin/ui";
 import { useHeroSlides, type HeroCta, type HeroSlide } from "@/lib/hero-slides";
 import { img } from "@/lib/images";
 import { useStore } from "@/lib/store";
+import { adminApi } from "@/lib/api/admin";
+import { ApiProblemError, getAccessToken, isNetworkError } from "@/lib/api/client";
 
 export const Route = createFileRoute("/admin/hero")({
   head: () => ({
@@ -83,39 +85,168 @@ function SlidePreview({ slide }: { slide: HeroSlide }) {
   );
 }
 
+function mapApiSlide(raw: Record<string, unknown>): { slide: HeroSlide; version?: number } {
+  const linkKind = (raw["linkKind"] || "products") as HeroCta["kind"];
+  const link: HeroCta =
+    linkKind === "product"
+      ? { kind: "product", id: String(raw["linkProductId"] || "") }
+      : { kind: linkKind };
+  return {
+    slide: {
+      id: String(raw["id"] || ""),
+      image: String(raw["imageUrl"] || raw["image"] || ""),
+      alt: String(raw["alt"] || ""),
+      title: [String(raw["titleLine1"] || ""), String(raw["titleLine2"] || "")],
+      sub: [String(raw["subLine1"] || ""), String(raw["subLine2"] || "")],
+      label: String(raw["label"] || ""),
+      cta: String(raw["ctaText"] || "تسوق الآن"),
+      link,
+      active: raw["isActive"] !== false,
+    },
+    ...(typeof raw["version"] === "number" ? { version: raw["version"] } : {}),
+  };
+}
+
+function slideToApiBody(s: HeroSlide) {
+  return {
+    imageUrl: s.image,
+    alt: s.alt,
+    titleLine1: s.title[0],
+    titleLine2: s.title[1] || null,
+    subLine1: s.sub[0] || null,
+    subLine2: s.sub[1] || null,
+    label: s.label,
+    ctaText: s.cta,
+    linkKind: s.link.kind,
+    linkProductId: s.link.kind === "product" ? s.link.id : null,
+    isActive: s.active,
+  };
+}
+
 function AdminHeroSlider() {
   const { products } = useStore();
   const { slides, setSlides, resetSlides } = useHeroSlides();
   const [editing, setEditing] = useState<{ slide: HeroSlide; isNew: boolean } | null>(null);
   const [previewId, setPreviewId] = useState<string | null>(null);
+  const [versionMap, setVersionMap] = useState<Record<string, number>>({});
+  const [orderEtag, setOrderEtag] = useState<string | null>(null);
+  const [uploadingImage, setUploadingImage] = useState(false);
+
+  const loadSlides = useCallback(async () => {
+    if (!getAccessToken("staff")) return;
+    try {
+      const res = await adminApi.listHeroSlides();
+      const rows = Array.isArray(res.data?.data) ? (res.data.data as Record<string, unknown>[]) : [];
+      const nextVersions: Record<string, number> = {};
+      const mapped = rows.map((r) => {
+        const m = mapApiSlide(r);
+        if (m.version !== undefined) nextVersions[m.slide.id] = m.version;
+        return m.slide;
+      });
+      if (mapped.length) {
+        setSlides(mapped);
+        setVersionMap(nextVersions);
+      }
+      setOrderEtag(res.etag);
+    } catch {
+      // Offline fallback keeps local slides
+    }
+  }, [setSlides]);
+
+  useEffect(() => {
+    void loadSlides();
+    const handler = () => void loadSlides();
+    window.addEventListener("abutaha-staff-ready", handler);
+    return () => window.removeEventListener("abutaha-staff-ready", handler);
+  }, [loadSlides]);
 
   const activeCount = slides.filter((s) => s.active).length;
   const previewSlide = slides.find((s) => s.id === previewId) ?? slides.find((s) => s.active) ?? slides[0];
 
-  const move = (idx: number, dir: -1 | 1) => {
+  const move = async (idx: number, dir: -1 | 1) => {
     const target = idx + dir;
     if (target < 0 || target >= slides.length) return;
     const next = [...slides];
     const [item] = next.splice(idx, 1);
     next.splice(target, 0, item!);
     setSlides(next);
+
+    if (getAccessToken("staff") && orderEtag) {
+      try {
+        await adminApi.reorderHeroSlides(next.map((s) => s.id), orderEtag);
+        await loadSlides();
+      } catch (err) {
+        if (err instanceof ApiProblemError) toast.error(err.messageAr || "تعذر حفظ الترتيب");
+      }
+    }
   };
 
-  const toggleActive = (id: string, active: boolean) => {
+  const toggleActive = async (id: string, active: boolean) => {
     setSlides(slides.map((s) => (s.id === id ? { ...s, active } : s)));
+    if (getAccessToken("staff")) {
+      try {
+        const v = versionMap[id];
+        await adminApi.updateHeroSlide(id, { isActive: active }, v !== undefined ? String(v) : undefined);
+        await loadSlides();
+      } catch (err) {
+        if (err instanceof ApiProblemError) {
+          toast.error(err.messageAr || "تعذر تحديث الشريحة");
+          await loadSlides();
+          return;
+        }
+      }
+    }
     toast.success(active ? "تم تفعيل الشريحة" : "تم إخفاء الشريحة");
   };
 
-  const removeSlide = (id: string) => {
+  const removeSlide = async (id: string) => {
     if (slides.length <= 1) {
       toast.error("يجب الإبقاء على شريحة واحدة على الأقل");
       return;
+    }
+    if (getAccessToken("staff")) {
+      try {
+        await adminApi.deleteHeroSlide(id);
+        setSlides(slides.filter((s) => s.id !== id));
+        await loadSlides();
+        toast.success("تم حذف الشريحة");
+        return;
+      } catch (err) {
+        if (err instanceof ApiProblemError) {
+          toast.error(err.messageAr || "تعذر حذف الشريحة");
+          return;
+        }
+        if (!isNetworkError(err)) {
+          toast.error("تعذر حذف الشريحة");
+          return;
+        }
+      }
     }
     setSlides(slides.filter((s) => s.id !== id));
     toast.success("تم حذف الشريحة");
   };
 
-  const saveEditing = (e: FormEvent) => {
+  const handleUploadSlideImage = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file || !editing) return;
+    if (!getAccessToken("staff")) {
+      toast.error("يجب تسجيل الدخول أولاً لرفع الصور إلى الخادم");
+      return;
+    }
+    setUploadingImage(true);
+    try {
+      const res = await adminApi.uploadMedia(file);
+      setEditing((prev) => (prev ? { ...prev, slide: { ...prev.slide, image: res.url } } : prev));
+      toast.success("تم رفع الصورة بنجاح");
+    } catch (err) {
+      toast.error(err instanceof ApiProblemError ? err.messageAr : "تعذر رفع الصورة");
+    } finally {
+      setUploadingImage(false);
+    }
+  };
+
+  const saveEditing = async (e: FormEvent) => {
     e.preventDefault();
     if (!editing) return;
     const s = editing.slide;
@@ -132,6 +263,39 @@ function AdminHeroSlider() {
       sub: [s.sub[0].trim(), s.sub[1].trim()],
       cta: s.cta.trim(),
     };
+
+    if (getAccessToken("staff")) {
+      try {
+        if (editing.isNew) {
+          const created = await adminApi.createHeroSlide(slideToApiBody(cleaned));
+          await loadSlides();
+          toast.success("تمت إضافة الشريحة");
+          setPreviewId(String(created["id"] || cleaned.id));
+        } else {
+          const v = versionMap[cleaned.id];
+          await adminApi.updateHeroSlide(
+            cleaned.id,
+            slideToApiBody(cleaned),
+            v !== undefined ? String(v) : undefined,
+          );
+          await loadSlides();
+          toast.success("تم حفظ تعديلات الشريحة");
+          setPreviewId(cleaned.id);
+        }
+        setEditing(null);
+        return;
+      } catch (err) {
+        if (err instanceof ApiProblemError) {
+          toast.error(err.messageAr || "تعذر حفظ الشريحة");
+          return;
+        }
+        if (!isNetworkError(err)) {
+          toast.error("تعذر حفظ الشريحة");
+          return;
+        }
+      }
+    }
+
     if (editing.isNew) {
       setSlides([...slides, cleaned]);
       toast.success("تمت إضافة الشريحة");
@@ -387,14 +551,27 @@ function AdminHeroSlider() {
                 )}
                 <label className="grid gap-1 text-sm font-bold sm:col-span-2">
                   <span>رابط الصورة *</span>
-                  <input
-                    required
-                    dir="ltr"
-                    value={editing.slide.image}
-                    onChange={(e) => setEditing({ ...editing, slide: { ...editing.slide, image: e.target.value } })}
-                    placeholder="/images/hero.jpg"
-                    className={`${inputCls} w-full rounded-xl text-right`}
-                  />
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      required
+                      dir="ltr"
+                      value={editing.slide.image}
+                      onChange={(e) => setEditing({ ...editing, slide: { ...editing.slide, image: e.target.value } })}
+                      placeholder="/images/hero.jpg"
+                      className={`${inputCls} min-w-[200px] flex-1 rounded-xl text-right`}
+                    />
+                    <label className="inline-flex h-10 cursor-pointer items-center gap-1.5 rounded-xl border border-border bg-secondary px-3 text-xs font-bold text-foreground hover:bg-secondary/80">
+                      <Upload className="h-3.5 w-3.5" />
+                      <span>{uploadingImage ? "جاري الرفع..." : "رفع صورة"}</span>
+                      <input
+                        type="file"
+                        accept="image/*"
+                        disabled={uploadingImage}
+                        className="hidden"
+                        onChange={(e) => void handleUploadSlideImage(e)}
+                      />
+                    </label>
+                  </div>
                   <div className="mt-1 flex flex-wrap gap-1.5">
                     {presetImages.map((preset) => (
                       <button

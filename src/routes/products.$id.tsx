@@ -1,15 +1,25 @@
 import { createFileRoute, Link, notFound, useNavigate } from "@tanstack/react-router";
 import { ChevronLeft, ChevronRight, Heart, Leaf, Share2, ShieldCheck, ShoppingCart, Star, Truck } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { ProductCard } from "@/components/site/ProductCard";
 import { Price, QtyStepper } from "@/components/site/Shared";
-import { categories, getProduct } from "@/lib/data";
+import { mapApiProduct, storefrontApi } from "@/lib/api/storefront";
+import { categories, getProduct, type Product } from "@/lib/data";
 import { useStore } from "@/lib/store";
 
 export const Route = createFileRoute("/products/$id")({
-  loader: ({ params }) => { const p = getProduct(params.id); if (!p) throw notFound(); return { name: p.name, description: p.description }; },
+  loader: async ({ params }) => {
+    const local = getProduct(params.id);
+    if (local) return { name: local.name, description: local.description };
+    try {
+      const remote = await storefrontApi.getProductBySlug(params.id);
+      return { name: remote.name, description: remote.description };
+    } catch {
+      return null;
+    }
+  },
   head: ({ loaderData }) => ({
     meta: loaderData ? [
       { title: `${loaderData.name} | أبو طه للحلويات` },
@@ -25,7 +35,9 @@ export const Route = createFileRoute("/products/$id")({
 function ProductPage() {
   const { id } = Route.useParams();
   const { visibleProducts } = useStore();
-  if (!visibleProducts.some((p) => p.id === id)) return <div className="container-site py-20 text-center"><h1 className="text-2xl font-bold">المنتج غير متوفر حالياً</h1><Link to="/products" search={{ q: undefined, cat: undefined }} className="mt-4 inline-block text-gold underline">العودة للمنتجات</Link></div>;
+  if (!visibleProducts.some((p) => p.id === id || p.slug === id)) {
+    return <div className="container-site py-20 text-center"><h1 className="text-2xl font-bold">المنتج غير متوفر حالياً</h1><Link to="/products" search={{ q: undefined, cat: undefined }} className="mt-4 inline-block text-gold underline">العودة للمنتجات</Link></div>;
+  }
   return <VisibleProductPage />;
 }
 
@@ -33,15 +45,42 @@ function VisibleProductPage() {
   const { id } = Route.useParams();
   const { visibleProducts: products, addToCart, favorites, toggleFavorite } = useStore();
   const navigate = useNavigate();
-  const p = products.find((x) => x.id === id)!;
+  const summary = products.find((x) => x.id === id || x.slug === id)!;
+  const [detail, setDetail] = useState<Product | null>(null);
+  const p = detail ?? summary;
   const [imgIdx, setImgIdx] = useState(0);
   const [size, setSize] = useState(p.sizes?.[0]?.id);
   const [weight, setWeight] = useState(p.weights?.[0]);
   const [addons, setAddons] = useState<string[]>([]);
   const [qty, setQty] = useState(1);
+
+  useEffect(() => {
+    let cancelled = false;
+    setDetail(null);
+    setImgIdx(0);
+    setAddons([]);
+    const slugOrId = summary.slug ?? summary.id;
+    storefrontApi
+      .getProductBySlug(slugOrId)
+      .then((res) => {
+        if (cancelled) return;
+        const mapped = mapApiProduct(res, summary.category);
+        setDetail(mapped);
+        setSize(mapped.sizes?.[0]?.id);
+        setWeight(mapped.weights?.[0]);
+      })
+      .catch(() => {
+        /* stay on summary/local product when offline */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [summary.id, summary.slug, summary.category]);
+
   const cat = categories.find((c) => c.id === p.category);
   const base = p.sizes?.find((s) => s.id === size)?.price ?? p.price;
-  const weightMul = weight === "1.5 كجم" ? 1.5 : weight === "2 كجم" ? 2 : 1;
+  const matchedWeight = p.weightOptions?.find((w) => w.label === weight);
+  const weightMul = matchedWeight?.multiplier ?? (weight === "1.5 كجم" ? 1.5 : weight === "2 كجم" ? 2 : 1);
   const addonsTotal = (p.addons ?? []).filter((a) => addons.includes(a.id)).reduce((s, a) => s + a.price, 0);
   const unit = Math.round(base * (p.sizes ? 1 : weightMul)) + addonsTotal;
   const total = unit * qty;
@@ -49,7 +88,17 @@ function VisibleProductPage() {
   const fav = favorites.includes(p.id);
   const variant = [p.sizes?.find((s) => s.id === size)?.name, weight, ...(p.addons ?? []).filter((a) => addons.includes(a.id)).map((a) => a.name)].filter(Boolean).join(" • ") || p.unit;
   const add = (go?: boolean) => {
-    addToCart({ productId: p.id, name: p.name, image: p.image, variant, unitPrice: unit, qty });
+    addToCart({
+      productId: p.id,
+      name: p.name,
+      image: p.image,
+      variant,
+      unitPrice: unit,
+      qty,
+      ...(size ? { sizeId: size } : {}),
+      ...(matchedWeight?.id ? { weightId: matchedWeight.id } : {}),
+      ...(addons.length ? { addonIds: addons } : {}),
+    });
     toast.success(`تمت إضافة ${p.name} إلى السلة`);
     if (go) navigate({ to: "/cart" });
   };

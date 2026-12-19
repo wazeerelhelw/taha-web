@@ -1,12 +1,23 @@
+import { getApiBaseUrl } from "./api/client";
+
 const isDev = process.env["NODE_ENV"] !== "production";
 
+function getApiConnectOrigin(): string {
+  try {
+    return new URL(getApiBaseUrl()).origin;
+  } catch {
+    return "";
+  }
+}
+
 export function buildCsp(): string {
+  const apiOrigin = getApiConnectOrigin();
   const scriptSrc = isDev
     ? "'self' 'unsafe-inline' 'unsafe-eval'"
     : "'self' 'unsafe-inline'";
   const connectSrc = isDev
-    ? "'self' https: ws: wss:"
-    : "'self' https:";
+    ? `'self' ${apiOrigin} https: ws: wss:`.trim()
+    : `'self' ${apiOrigin} https:`.trim();
 
   return [
     "default-src 'self'",

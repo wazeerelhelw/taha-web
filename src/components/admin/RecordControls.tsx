@@ -1,5 +1,5 @@
-import { useState, type FormEvent } from "react";
-import { Archive, Eye, Pencil, Plus, RotateCcw, Trash2, X } from "lucide-react";
+import { useState, type ChangeEvent, type FormEvent } from "react";
+import { Archive, Eye, Pencil, Plus, RotateCcw, Trash2, Upload, X } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
@@ -8,6 +8,9 @@ import { categories, DELIVERY_FEE, paymentLabels, statusLabels, type Addon, type
 import { img } from "@/lib/images";
 import { useStore } from "@/lib/store";
 import { orderTotals, recordId, recordName, validateRecord, type RecordKind, type ShopRecord } from "@/lib/shop-records";
+import { useCatalogTaxonomies } from "@/lib/catalog-taxonomies";
+import { adminApi } from "@/lib/api/admin";
+import { ApiProblemError, getAccessToken } from "@/lib/api/client";
 
 type Field = { key: string; label: string; type?: "number" | "date" | "url" | "textarea"; options?: { value: string; label: string }[]; optional?: boolean };
 type ProductTab = "basic" | "media" | "variants" | "extras" | "seo";
@@ -96,8 +99,43 @@ function RecordEditor({ kind, record, create, close }: { kind: RecordKind; recor
   const [addons, setAddons] = useState<Addon[]>(prod?.addons ?? []);
   const [extraGallery, setExtraGallery] = useState<string[]>(prod?.gallery ? prod.gallery.slice(1) : []);
   const [seo, setSeo] = useState<ProductSeo>(prod?.seo ?? {});
+  const { categoryOptions, groupOptions, addCategory, addGroup } = useCatalogTaxonomies();
+  const [selectedCategory, setSelectedCategory] = useState<string>(prod?.category ?? categories[0]?.id ?? "");
+  const [addingCategory, setAddingCategory] = useState(false);
+  const [newCatName, setNewCatName] = useState("");
+  const [newCatId, setNewCatId] = useState("");
+  const [selectedGroup, setSelectedGroup] = useState<string>(prod?.group ?? "eastern");
+  const [addingGroup, setAddingGroup] = useState(false);
+  const [newGroupName, setNewGroupName] = useState("");
+  const [newGroupId, setNewGroupId] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+
+  const handleAddCategory = () => {
+    const created = addCategory(newCatName, newCatId);
+    if (!created) {
+      toast.error("أدخل اسم القسم الجديد");
+      return;
+    }
+    setSelectedCategory(created.value);
+    setNewCatName("");
+    setNewCatId("");
+    setAddingCategory(false);
+    toast.success(`تمت إضافة قسم «${created.label}»`);
+  };
+
+  const handleAddGroup = () => {
+    const created = addGroup(newGroupName, newGroupId);
+    if (!created) {
+      toast.error("أدخل اسم المجموعة الجديدة");
+      return;
+    }
+    setSelectedGroup(created.value);
+    setNewGroupName("");
+    setNewGroupId("");
+    setAddingGroup(false);
+    toast.success(`تمت إضافة مجموعة «${created.label}»`);
+  };
 
   const toggleTag = (tag: string) =>
     setTags((list) => (list.includes(tag) ? list.filter((t) => t !== tag) : [...list, tag]));
@@ -203,7 +241,121 @@ function RecordEditor({ kind, record, create, close }: { kind: RecordKind; recor
 
         {/* Tab 1: Basic Info */}
         <div role="tabpanel" className={activeTab === "basic" ? "grid gap-4 sm:grid-cols-2 lg:grid-cols-3" : "hidden"}>
-          {basicFields.map((f) => renderField(f, record, create, f.options))}
+          {basicFields.map((f) => {
+            if (f.key === "category") {
+              const showAdd = addingCategory || categoryOptions.length === 0;
+              return (
+                <div key="category" className="grid gap-1 text-sm font-bold">
+                  <div className="flex items-center justify-between gap-2">
+                    <span>القسم</span>
+                    <button
+                      type="button"
+                      onClick={() => setAddingCategory((v) => !v)}
+                      className="inline-flex items-center gap-1 text-xs font-bold text-gold hover:underline"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      {showAdd ? "إلغاء" : "قسم جديد"}
+                    </button>
+                  </div>
+                  {categoryOptions.length > 0 && (
+                    <select
+                      name="category"
+                      value={selectedCategory}
+                      onChange={(e) => setSelectedCategory(e.target.value)}
+                      required
+                      className={`${inputCls} w-full rounded-xl`}
+                    >
+                      {categoryOptions.map((o) => (
+                        <option key={o.value} value={o.value}>{o.label}</option>
+                      ))}
+                    </select>
+                  )}
+                  {showAdd && (
+                    <div className="mt-1 space-y-2 rounded-xl border border-gold/40 bg-secondary/40 p-2.5">
+                      <input
+                        type="text"
+                        value={newCatName}
+                        onChange={(e) => setNewCatName(e.target.value)}
+                        placeholder="اسم القسم الجديد (مثال: تورتات)"
+                        className={`${inputCls} h-9 w-full rounded-lg bg-card text-xs`}
+                      />
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="text"
+                          dir="ltr"
+                          value={newCatId}
+                          onChange={(e) => setNewCatId(e.target.value)}
+                          placeholder="المعرف (اختياري: cakes)"
+                          className={`${inputCls} h-9 flex-1 rounded-lg bg-card text-xs text-right`}
+                        />
+                        <Button type="button" variant="gold" size="sm" className="h-9 rounded-lg px-3 text-xs" onClick={handleAddCategory}>
+                          إضافة
+                        </Button>
+                      </div>
+                      {categoryOptions.length === 0 && <input type="hidden" name="category" value={selectedCategory} />}
+                    </div>
+                  )}
+                </div>
+              );
+            }
+            if (f.key === "group") {
+              const showAddGroup = addingGroup || groupOptions.length === 0;
+              return (
+                <div key="group" className="grid gap-1 text-sm font-bold">
+                  <div className="flex items-center justify-between gap-2">
+                    <span>المجموعة</span>
+                    <button
+                      type="button"
+                      onClick={() => setAddingGroup((v) => !v)}
+                      className="inline-flex items-center gap-1 text-xs font-bold text-gold hover:underline"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      {showAddGroup ? "إلغاء" : "مجموعة جديدة"}
+                    </button>
+                  </div>
+                  {groupOptions.length > 0 && (
+                    <select
+                      name="group"
+                      value={selectedGroup}
+                      onChange={(e) => setSelectedGroup(e.target.value)}
+                      required
+                      className={`${inputCls} w-full rounded-xl`}
+                    >
+                      {groupOptions.map((o) => (
+                        <option key={o.value} value={o.value}>{o.label}</option>
+                      ))}
+                    </select>
+                  )}
+                  {showAddGroup && (
+                    <div className="mt-1 space-y-2 rounded-xl border border-gold/40 bg-secondary/40 p-2.5">
+                      <input
+                        type="text"
+                        value={newGroupName}
+                        onChange={(e) => setNewGroupName(e.target.value)}
+                        placeholder="اسم المجموعة (مثال: مخبوزات)"
+                        className={`${inputCls} h-9 w-full rounded-lg bg-card text-xs`}
+                      />
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="text"
+                          dir="ltr"
+                          value={newGroupId}
+                          onChange={(e) => setNewGroupId(e.target.value)}
+                          placeholder="المعرف (اختياري: bakery)"
+                          className={`${inputCls} h-9 flex-1 rounded-lg bg-card text-xs text-right`}
+                        />
+                        <Button type="button" variant="gold" size="sm" className="h-9 rounded-lg px-3 text-xs" onClick={handleAddGroup}>
+                          إضافة
+                        </Button>
+                      </div>
+                      {groupOptions.length === 0 && <input type="hidden" name="group" value={selectedGroup} />}
+                    </div>
+                  )}
+                </div>
+              );
+            }
+            return renderField(f, record, create, f.options);
+          })}
         </div>
 
         {/* Tab 2: Images & Gallery */}
@@ -222,11 +374,36 @@ function RecordEditor({ kind, record, create, close }: { kind: RecordKind; recor
                   aria-label="رابط الصورة الرئيسية"
                   type="text"
                   maxLength={200}
-                  defaultValue={valueOf(record, "image")}
+                  value={mainImgPreview}
                   onChange={(e) => setMainImgPreview(e.target.value)}
                   required
                   className={`${inputCls} h-11 flex-1 rounded-xl`}
                 />
+                <label className="inline-flex h-11 shrink-0 cursor-pointer items-center gap-1.5 rounded-xl border border-border bg-secondary px-3 text-xs font-bold text-foreground hover:bg-secondary/80">
+                  <Upload className="h-3.5 w-3.5" />
+                  <span>رفع صورة</span>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    className="hidden"
+                    onChange={async (e: ChangeEvent<HTMLInputElement>) => {
+                      const file = e.target.files?.[0];
+                      e.target.value = "";
+                      if (!file) return;
+                      if (!getAccessToken("staff")) {
+                        toast.error("يجب تسجيل الدخول أولاً لرفع الصور");
+                        return;
+                      }
+                      try {
+                        const res = await adminApi.uploadMedia(file);
+                        setMainImgPreview(res.url);
+                        toast.success("تم رفع الصورة الرئيسية");
+                      } catch (err) {
+                        toast.error(err instanceof ApiProblemError ? err.messageAr : "تعذر رفع الصورة");
+                      }
+                    }}
+                  />
+                </label>
               </div>
             </label>
           </div>
@@ -234,9 +411,36 @@ function RecordEditor({ kind, record, create, close }: { kind: RecordKind; recor
           <fieldset className="space-y-3 rounded-xl border border-border bg-card p-4">
             <div className="flex items-center justify-between gap-2">
               <legend className="text-sm font-bold">صور إضافية للمعرض ({extraGallery.length})</legend>
-              <Button type="button" variant="outline" size="sm" onClick={() => setExtraGallery((list) => [...list, ""])}>
-                <Plus className="h-4 w-4" /> إضافة صورة
-              </Button>
+              <div className="flex items-center gap-2">
+                <label className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-lg border border-border bg-secondary px-3 text-xs font-bold text-foreground hover:bg-secondary/80">
+                  <Upload className="h-3.5 w-3.5" />
+                  <span>رفع صورة للمعرض</span>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    className="hidden"
+                    onChange={async (e: ChangeEvent<HTMLInputElement>) => {
+                      const file = e.target.files?.[0];
+                      e.target.value = "";
+                      if (!file) return;
+                      if (!getAccessToken("staff")) {
+                        toast.error("يجب تسجيل الدخول أولاً لرفع الصور");
+                        return;
+                      }
+                      try {
+                        const res = await adminApi.uploadMedia(file);
+                        setExtraGallery((list) => [...list, res.url]);
+                        toast.success("تمت إضافة الصورة إلى المعرض");
+                      } catch (err) {
+                        toast.error(err instanceof ApiProblemError ? err.messageAr : "تعذر رفع الصورة");
+                      }
+                    }}
+                  />
+                </label>
+                <Button type="button" variant="outline" size="sm" onClick={() => setExtraGallery((list) => [...list, ""])}>
+                  <Plus className="h-4 w-4" /> إضافة صورة
+                </Button>
+              </div>
             </div>
             {extraGallery.length === 0 && <p className="text-xs text-muted-foreground">تُستخدم الصورة الرئيسية فقط. أضف صوراً أخرى لعرضها كمعرض صور في صفحة المنتج.</p>}
             {extraGallery.map((url, idx) => (

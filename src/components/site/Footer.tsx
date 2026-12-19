@@ -1,8 +1,9 @@
 import { Facebook, Globe, Instagram, Mail, Phone, Twitter } from "lucide-react";
 import { img } from "@/lib/images";
-import { contact } from "@/lib/data";
+import { useStore } from "@/lib/store";
 
 export function Footer() {
+  const { siteContact: contact } = useStore();
   return (
     <footer className="mt-8 rounded-t-[48px] border-t-4 border-gold bg-brown-grad text-brown-foreground">
       <div className="container-site flex flex-col items-center gap-6 py-6 md:flex-row md:justify-between">
@@ -17,8 +18,22 @@ export function Footer() {
         <div className="flex flex-col items-center gap-2">
           <span className="text-sm">تابعنا على</span>
           <div className="flex gap-2">
-            {[Facebook, Instagram, Twitter, Globe].map((I, i) => (
-              <a key={i} href="#" aria-label="حساب تواصل اجتماعي" className="flex h-9 w-9 items-center justify-center rounded-full border border-gold/60 text-gold-light hover:bg-gold/20"><I className="h-4 w-4" /></a>
+            {[
+              { Icon: Facebook, href: contact.facebook || "#", label: "فيسبوك" },
+              { Icon: Instagram, href: contact.instagram || "#", label: "إنستغرام" },
+              { Icon: Twitter, href: contact.twitter || "#", label: "إكس" },
+              { Icon: Globe, href: contact.web ? `https://${contact.web.replace(/^https?:\/\//, "")}` : "#", label: "الموقع" },
+            ].map(({ Icon, href, label }) => (
+              <a
+                key={label}
+                href={href}
+                target={href.startsWith("http") ? "_blank" : undefined}
+                rel={href.startsWith("http") ? "noreferrer" : undefined}
+                aria-label={label}
+                className="flex h-9 w-9 items-center justify-center rounded-full border border-gold/60 text-gold-light hover:bg-gold/20"
+              >
+                <Icon className="h-4 w-4" />
+              </a>
             ))}
           </div>
         </div>

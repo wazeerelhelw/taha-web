@@ -2,6 +2,8 @@ import { Link } from "@tanstack/react-router";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { mapApiHeroSlide, storefrontApi } from "@/lib/api/storefront";
+import { onWsInvalidate } from "@/lib/api/ws";
 import { defaultHeroSlides, useHeroSlides, type HeroSlide as Slide } from "@/lib/hero-slides";
 
 function SlideCta({ slide }: { slide: Slide }) {
@@ -36,13 +38,36 @@ function SlideCta({ slide }: { slide: Slide }) {
 
 export function HeroSlider() {
   const { slides: allSlides } = useHeroSlides();
-  const activeSlides = allSlides.filter((s) => s.active);
+  const [apiSlides, setApiSlides] = useState<Slide[] | null>(null);
+  const activeSlides = (apiSlides ?? allSlides).filter((s) => s.active);
   const slides = activeSlides.length > 0 ? activeSlides : defaultHeroSlides;
   const n = slides.length;
   const [i, setI] = useState(0);
   const [paused, setPaused] = useState(false);
   const touchX = useRef<number | null>(null);
   const currentIdx = i % n;
+
+  useEffect(() => {
+    let cancelled = false;
+    const load = () => {
+      storefrontApi
+        .getHeroSlides()
+        .then((res) => {
+          if (!cancelled && res.data.length > 0) {
+            setApiSlides(res.data.map(mapApiHeroSlide));
+          }
+        })
+        .catch(() => {
+          /* keep local/default slides when offline */
+        });
+    };
+    load();
+    const unsub = onWsInvalidate(["hero"], load);
+    return () => {
+      cancelled = true;
+      unsub();
+    };
+  }, []);
 
   const go = useCallback((d: number) => setI((p) => (p + d + n) % n), [n]);
 

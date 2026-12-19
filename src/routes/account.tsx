@@ -1,11 +1,16 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { useState } from "react";
-import { Heart, LogOut, MapPin, Package, RotateCcw, Star, Trash2, User } from "lucide-react";
+import { useEffect, useState } from "react";
+import { Eye, EyeOff, Heart, LogOut, MapPin, Package, RotateCcw, Star, Trash2, User } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Price } from "@/components/site/Shared";
 import { ProductCard } from "@/components/site/ProductCard";
-import { statusLabels } from "@/lib/data";
+import { ApiProblemError, fromMinor, getAccessToken, isNetworkError, onSessionExpired } from "@/lib/api/client";
+import { accountApi, type CustomerAddress, type MyOrderSummary } from "@/lib/api/account";
+import { customerAuth } from "@/lib/api/auth";
+import { storefrontApi, type ApiDeliveryZone } from "@/lib/api/storefront";
+import { onWsInvalidate } from "@/lib/api/ws";
+import { statusLabels, type OrderStatus } from "@/lib/data";
 import { useStore } from "@/lib/store";
 
 export const Route = createFileRoute("/account")({
@@ -31,9 +36,41 @@ const tabs: { id: Tab; label: string; icon: typeof User }[] = [
   { id: "profile", label: "الملف الشخصي", icon: User },
 ];
 
+const CUSTOMER_LOGGED_OUT_KEY = "abutaha-customer-logged-out-v1";
+
 function Account() {
-  const { user, logout } = useStore();
+  const { user, login, logout } = useStore();
   const [tab, setTab] = useState<Tab>("orders");
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        if (sessionStorage.getItem(CUSTOMER_LOGGED_OUT_KEY) === "1") return;
+        const token = await customerAuth.refresh();
+        if (token) {
+          const me = await customerAuth.getMe();
+          if (!cancelled) {
+            login({ name: me.name, phone: me.phone, email: me.email ?? "" });
+            window.dispatchEvent(new Event("abutaha-customer-ready"));
+          }
+        }
+      } catch {
+        /* ignore if offline or unauthenticated */
+      }
+    })();
+
+    const unsub = onSessionExpired("customer", () => {
+      logout();
+      toast.error("انتهت جلستك، يرجى تسجيل الدخول مرة أخرى");
+    });
+
+    return () => {
+      cancelled = true;
+      unsub();
+    };
+  }, []);
+
   if (!user) return <AuthForm />;
   return (
     <div className="container-site grid gap-6 py-10 lg:grid-cols-[260px_1fr]">
@@ -48,7 +85,21 @@ function Account() {
               <t.icon className="h-5 w-5 text-gold" /> {t.label}
             </button>
           ))}
-          <button onClick={() => { logout(); toast.success("تم تسجيل الخروج"); }} className="flex min-h-11 shrink-0 items-center gap-2 rounded-xl px-3 font-semibold text-destructive hover:bg-secondary/60"><LogOut className="h-5 w-5" /> تسجيل الخروج</button>
+          <button
+            type="button"
+            onClick={async () => {
+              try {
+                await customerAuth.logout();
+              } finally {
+                try { sessionStorage.setItem(CUSTOMER_LOGGED_OUT_KEY, "1"); } catch { /* ignore */ }
+                logout();
+                toast.success("تم تسجيل الخروج");
+              }
+            }}
+            className="flex min-h-11 shrink-0 items-center gap-2 rounded-xl px-3 font-semibold text-destructive hover:bg-secondary/60"
+          >
+            <LogOut className="h-5 w-5" /> تسجيل الخروج
+          </button>
         </nav>
       </aside>
       <section>
@@ -63,31 +114,204 @@ function Account() {
 
 function AuthForm() {
   const { login } = useStore();
-  const [mode, setMode] = useState<"login" | "register">("login");
-  const [f, setF] = useState({ name: "", phone: "", email: "", password: "" });
+  const [mode, setMode] = useState<"login" | "register" | "verify" | "forgot" | "reset">("login");
+  const [loginType, setLoginType] = useState<"phone" | "email">("phone");
+  const [f, setF] = useState({ name: "", phone: "", email: "", password: "", code: "" });
+  const [showPass, setShowPass] = useState(false);
+  const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
-  const submit = (e: React.FormEvent) => {
+
+  const submit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!/^01\d{9}$/.test(f.phone)) return setErr("رقم الموبايل يجب أن يكون 11 رقماً ويبدأ بـ 01");
-    if (f.password.length < 6) return setErr("كلمة المرور 6 أحرف على الأقل");
-    if (mode === "register" && f.name.trim().length < 2) return setErr("اكتب الاسم بالكامل");
-    login({ name: f.name.trim() || "عميل أبو طه", phone: f.phone, email: f.email });
-    toast.success(mode === "login" ? "أهلاً بك من جديد" : "تم إنشاء حسابك بنجاح");
+    setErr("");
+    const useEmailLogin = mode === "login" && loginType === "email";
+
+    if (useEmailLogin) {
+      if (!/^\S+@\S+\.\S+$/.test(f.email.trim())) {
+        return setErr("يرجى إدخال بريد إلكتروني صحيح");
+      }
+    } else if (!/^01[0125]\d{8}$/.test(f.phone.trim())) {
+      return setErr("رقم الموبايل يجب أن يكون 11 رقماً مصرياً (010 / 011 / 012 / 015)");
+    }
+
+    if (mode === "forgot") {
+      setBusy(true);
+      try {
+        await customerAuth.forgotPassword(f.phone);
+        toast.success("تم إرسال رمز التحقق إلى رقم موبايلك");
+        setMode("reset");
+      } catch (error) {
+        setErr(error instanceof ApiProblemError ? error.messageAr : "تعذر إرسال رمز التحقق");
+      } finally {
+        setBusy(false);
+      }
+      return;
+    }
+
+    if (mode === "verify" || mode === "reset") {
+      if (!/^\d{6}$/.test(f.code.trim())) return setErr("أدخل رمز التحقق المكون من 6 أرقام");
+      if (mode === "reset" && (f.password.length < 8 || f.password.length > 128)) {
+        return setErr("كلمة المرور يجب أن تكون 8 أحرف على الأقل");
+      }
+      setBusy(true);
+      try {
+        if (mode === "verify") {
+          await customerAuth.verifyRegistration(f.phone, f.code);
+          const me = await customerAuth.getMe();
+          try { sessionStorage.removeItem(CUSTOMER_LOGGED_OUT_KEY); } catch { /* ignore */ }
+          login({ name: me.name, phone: me.phone, email: me.email ?? "" });
+          window.dispatchEvent(new Event("abutaha-customer-ready"));
+          toast.success("تم تفعيل حسابك بنجاح");
+        } else {
+          await customerAuth.resetPassword(f.phone, f.code, f.password);
+          toast.success("تم تغيير كلمة المرور، يمكنك تسجيل الدخول الآن");
+          setMode("login");
+        }
+      } catch (error) {
+        setErr(error instanceof ApiProblemError ? error.messageAr : "رمز التحقق غير صحيح");
+      } finally {
+        setBusy(false);
+      }
+      return;
+    }
+
+    if (f.password.length < 8 || f.password.length > 128) {
+      return setErr("كلمة المرور يجب أن تكون 8 أحرف على الأقل");
+    }
+    if (mode === "register" && f.name.trim().length < 2) {
+      return setErr("اكتب الاسم بالكامل");
+    }
+
+    setBusy(true);
+    try {
+      if (mode === "register") {
+        await customerAuth.register({ name: f.name, phone: f.phone, email: f.email, password: f.password });
+        toast.success("تم إرسال رمز تأكيد مكون من 6 أرقام إلى موبايلك");
+        setMode("verify");
+      } else if (useEmailLogin) {
+        // Customer backend login only accepts { phone, password }; check if backend is reachable first.
+        try {
+          await fetch(`${import.meta.env?.["VITE_API_URL"] || "https://api-test.2-25-22-11.sslip.io"}/health/live`);
+          setErr("الخادم يدعم تسجيل دخول العملاء برقم الموبايل فقط حالياً — اختر رقم الموبايل");
+          return;
+        } catch {
+          try { sessionStorage.removeItem(CUSTOMER_LOGGED_OUT_KEY); } catch { /* ignore */ }
+          login({ name: f.email.trim().split("@")[0] || "عميل أبو طه", phone: "", email: f.email.trim() });
+          toast.success("أهلاً بك (وضع عدم الاتصال)");
+        }
+      } else {
+        await customerAuth.login(f.phone, f.password);
+        const me = await customerAuth.getMe();
+        try { sessionStorage.removeItem(CUSTOMER_LOGGED_OUT_KEY); } catch { /* ignore */ }
+        login({ name: me.name, phone: me.phone, email: me.email ?? "" });
+        window.dispatchEvent(new Event("abutaha-customer-ready"));
+        toast.success("أهلاً بك من جديد");
+      }
+    } catch (error) {
+      if (isNetworkError(error)) {
+        // Offline local fallback when backend isn't running
+        try { sessionStorage.removeItem(CUSTOMER_LOGGED_OUT_KEY); } catch { /* ignore */ }
+        login({ name: f.name.trim() || "عميل أبو طه", phone: f.phone.trim(), email: f.email.trim() });
+        toast.success(mode === "login" ? "أهلاً بك (وضع عدم الاتصال)" : "تم إنشاء حسابك محلياً (وضع عدم الاتصال)");
+      } else {
+        setErr(error instanceof ApiProblemError ? error.messageAr : "تعذر تنفيذ العملية");
+      }
+    } finally {
+      setBusy(false);
+    }
   };
+
   return (
     <div className="container-site py-12">
       <form onSubmit={submit} className="mx-auto max-w-md space-y-4 rounded-2xl border border-border bg-card p-6 shadow-card">
-        <div className="grid grid-cols-2 rounded-xl bg-secondary p-1">
-          {(["login", "register"] as const).map((m) => (
-            <button type="button" key={m} onClick={() => { setMode(m); setErr(""); }} className={`h-11 rounded-lg font-bold ${mode === m ? "bg-card text-brown shadow-card" : "text-muted-foreground"}`}>{m === "login" ? "تسجيل الدخول" : "حساب جديد"}</button>
-          ))}
-        </div>
+        {(mode === "login" || mode === "register") && (
+          <div className="grid grid-cols-2 rounded-xl bg-secondary p-1">
+            {(["login", "register"] as const).map((m) => (
+              <button type="button" key={m} onClick={() => { setMode(m); setErr(""); }} className={`h-11 rounded-lg font-bold ${mode === m ? "bg-card text-brown shadow-card" : "text-muted-foreground"}`}>{m === "login" ? "تسجيل الدخول" : "حساب جديد"}</button>
+            ))}
+          </div>
+        )}
+        {mode === "verify" && <h2 className="text-center text-lg font-extrabold">تأكيد رقم الموبايل (OTP)</h2>}
+        {mode === "forgot" && <h2 className="text-center text-lg font-extrabold">استعادة كلمة المرور</h2>}
+        {mode === "reset" && <h2 className="text-center text-lg font-extrabold">تعيين كلمة مرور جديدة</h2>}
+
+        {mode === "login" && (
+          <div className="space-y-1.5">
+            <span className="block text-xs font-bold text-muted-foreground">تسجيل الدخول بواسطة</span>
+            <div className="grid grid-cols-2 rounded-xl border border-border bg-background p-1 text-xs font-bold">
+              <button
+                type="button"
+                onClick={() => { setLoginType("phone"); setErr(""); }}
+                className={`h-9 rounded-lg transition-colors ${loginType === "phone" ? "bg-gold-grad text-brown-deep shadow-sm" : "text-muted-foreground hover:text-foreground"}`}
+              >
+                رقم الموبايل
+              </button>
+              <button
+                type="button"
+                onClick={() => { setLoginType("email"); setErr(""); }}
+                className={`h-9 rounded-lg transition-colors ${loginType === "email" ? "bg-gold-grad text-brown-deep shadow-sm" : "text-muted-foreground hover:text-foreground"}`}
+              >
+                البريد الإلكتروني
+              </button>
+            </div>
+          </div>
+        )}
+
         {mode === "register" && <label className="block text-sm font-semibold">الاسم<input className={`${input} mt-1`} value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} /></label>}
-        <label className="block text-sm font-semibold">رقم الموبايل<input dir="ltr" inputMode="tel" className={`${input} mt-1 text-right`} value={f.phone} onChange={(e) => setF({ ...f, phone: e.target.value })} placeholder="01xxxxxxxxx" /></label>
-        {mode === "register" && <label className="block text-sm font-semibold">البريد الإلكتروني (اختياري)<input type="email" className={`${input} mt-1`} value={f.email} onChange={(e) => setF({ ...f, email: e.target.value })} /></label>}
-        <label className="block text-sm font-semibold">كلمة المرور<input type="password" className={`${input} mt-1`} value={f.password} onChange={(e) => setF({ ...f, password: e.target.value })} /></label>
+        {!(mode === "login" && loginType === "email") ? (
+          <label className="block text-sm font-semibold">رقم الموبايل<input type="tel" dir="ltr" inputMode="numeric" autoComplete="tel-national" pattern="01[0125][0-9]{8}" maxLength={11} className={`${input} mt-1 text-right`} value={f.phone} onChange={(e) => setF({ ...f, phone: e.target.value.replace(/\D/g, "").slice(0, 11) })} placeholder="01xxxxxxxxx" /></label>
+        ) : (
+          <label className="block text-sm font-semibold">البريد الإلكتروني<input type="email" dir="ltr" autoComplete="email" className={`${input} mt-1 text-right`} value={f.email} onChange={(e) => setF({ ...f, email: e.target.value })} placeholder="name@example.com" /></label>
+        )}
+        {mode === "register" && <label className="block text-sm font-semibold">البريد الإلكتروني (اختياري)<input type="email" dir="ltr" className={`${input} mt-1 text-right`} value={f.email} onChange={(e) => setF({ ...f, email: e.target.value })} /></label>}
+        {(mode === "verify" || mode === "reset") && (
+          <label className="block text-sm font-semibold">رمز التحقق (6 أرقام)<input dir="ltr" inputMode="numeric" maxLength={6} className={`${input} mt-1 text-center font-bold tracking-widest`} value={f.code} onChange={(e) => setF({ ...f, code: e.target.value })} placeholder="123456" /></label>
+        )}
+        {(mode === "login" || mode === "register" || mode === "reset") && (
+          <label className="block text-sm font-semibold">
+            كلمة المرور
+            <div className="relative mt-1">
+              <input
+                type={showPass ? "text" : "password"}
+                dir="ltr"
+                className={`${input} pl-10 text-right`}
+                value={f.password}
+                onChange={(e) => setF({ ...f, password: e.target.value })}
+                placeholder="8 أحرف على الأقل"
+              />
+              <button
+                type="button"
+                aria-label={showPass ? "إخفاء كلمة المرور" : "إظهار كلمة المرور"}
+                onClick={() => setShowPass((v) => !v)}
+                className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+              >
+                {showPass ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+              </button>
+            </div>
+          </label>
+        )}
+        {mode === "login" && (
+          <div className="text-left">
+            <button type="button" onClick={() => { setErr(""); setMode("forgot"); }} className="text-xs font-bold text-primary hover:underline">نسيت كلمة المرور؟</button>
+          </div>
+        )}
         {err && <p role="alert" className="text-sm font-semibold text-destructive">⚠ {err}</p>}
-        <Button type="submit" variant="gold" className="h-12 w-full text-base">{mode === "login" ? "دخول" : "إنشاء الحساب"}</Button>
+        <Button type="submit" variant="gold" disabled={busy} className="h-12 w-full text-base">
+          {busy
+            ? "جارٍ المعالجة..."
+            : mode === "login"
+              ? "دخول"
+              : mode === "register"
+                ? "إنشاء الحساب"
+                : mode === "verify"
+                  ? "تأكيد الرمز"
+                  : mode === "forgot"
+                    ? "إرسال رمز التحقق"
+                    : "حفظ كلمة المرور"}
+        </Button>
+        {(mode === "verify" || mode === "forgot" || mode === "reset") && (
+          <Button type="button" variant="outline" className="h-10 w-full" onClick={() => { setErr(""); setMode("login"); }}>العودة لتسجيل الدخول</Button>
+        )}
       </form>
     </div>
   );
@@ -95,8 +319,20 @@ function AuthForm() {
 
 function Orders() {
   const { orders, visibleProducts: products, addToCart } = useStore();
+  const [apiOrders, setApiOrders] = useState<MyOrderSummary[] | null>(null);
+  const isApiSession = Boolean(getAccessToken("customer"));
+
+  useEffect(() => {
+    if (!isApiSession) return;
+    const load = () => {
+      accountApi.listOrders().then((r) => setApiOrders(r.data)).catch(() => {});
+    };
+    load();
+    return onWsInvalidate(["orders"], load);
+  }, [isApiSession]);
+
   const mine = orders.filter((o) => o.history[0]?.by === "العميل");
-  const reorder = (id: string) => {
+  const reorderLocal = (id: string) => {
     const o = orders.find((x) => x.id === id)!;
     let skipped = 0;
     o.items.forEach((i) => {
@@ -106,19 +342,64 @@ function Orders() {
     });
     toast[skipped ? "warning" : "success"](skipped ? `تمت إضافة المتاح فقط — ${skipped} منتج غير متوفر حالياً` : "تمت إضافة الطلب إلى السلة بالأسعار الحالية");
   };
+
+  const reorderApi = async (orderNumber: string) => {
+    try {
+      const res = await accountApi.reorder(orderNumber);
+      for (const item of res.items) {
+        const p = products.find((x) => x.id === item.productId);
+        if (!p) continue;
+        addToCart({
+          productId: p.id,
+          name: p.name,
+          image: p.image,
+          variant: p.unit,
+          unitPrice: p.price,
+          qty: item.qty,
+          ...(item.sizeId ? { sizeId: item.sizeId } : {}),
+          ...(item.weightId ? { weightId: item.weightId } : {}),
+          ...(item.addonIds?.length ? { addonIds: item.addonIds } : {}),
+        });
+      }
+      toast[res.skipped ? "warning" : "success"](
+        res.skipped ? `تمت إضافة المتاح فقط — ${res.skipped} منتج غير متوفر` : "تمت إضافة الطلب إلى السلة",
+      );
+    } catch (err) {
+      toast.error(err instanceof ApiProblemError ? err.messageAr : "تعذر إعادة الطلب");
+    }
+  };
+
+  const list = apiOrders
+    ? apiOrders.map((o) => ({
+        id: o.orderNumber,
+        trackId: o.trackingToken ?? o.orderNumber,
+        createdAt: o.createdAt,
+        count: o.itemsCount,
+        status: o.status as OrderStatus,
+        total: fromMinor(o.totalMinor),
+      }))
+    : mine.map((o) => ({
+        id: o.id,
+        trackId: o.id,
+        createdAt: o.createdAt,
+        count: o.items.length,
+        status: o.status,
+        total: o.total,
+      }));
+
   return (
     <>
       <h1 className="mb-6 text-3xl font-extrabold">طلباتي</h1>
-      {mine.length === 0 ? (
+      {list.length === 0 ? (
         <Empty icon={Package} text="لا توجد طلبات بعد." />
       ) : (
-        <ul className="space-y-4">{mine.map((o) => (
+        <ul className="space-y-4">{list.map((o) => (
           <li key={o.id} className="flex flex-wrap items-center gap-4 rounded-2xl border border-border bg-card p-5 shadow-card">
-            <div className="flex-1"><b className="text-lg">طلب #{o.id}</b><div className="text-sm text-muted-foreground">{new Date(o.createdAt).toLocaleString("ar-EG")} — {o.items.length} منتج</div></div>
-            <span className="rounded-full bg-secondary px-3 py-1 text-sm font-bold text-brown">{statusLabels[o.status]}</span>
+            <div className="flex-1"><b className="text-lg">طلب #{o.id}</b><div className="text-sm text-muted-foreground">{new Date(o.createdAt).toLocaleString("ar-EG")} — {o.count} منتج</div></div>
+            <span className="rounded-full bg-secondary px-3 py-1 text-sm font-bold text-brown">{statusLabels[o.status] ?? o.status}</span>
             <Price value={o.total} />
-            <Button asChild variant="cream" size="sm" className="h-10"><Link to="/orders/$id" params={{ id: o.id }}>تتبع</Link></Button>
-            <Button variant="gold" size="sm" className="h-10" onClick={() => reorder(o.id)}><RotateCcw /> إعادة الطلب</Button>
+            <Button asChild variant="cream" size="sm" className="h-10"><Link to="/orders/$id" params={{ id: o.trackId }}>تتبع</Link></Button>
+            <Button variant="gold" size="sm" className="h-10" onClick={() => (apiOrders ? reorderApi(o.id) : reorderLocal(o.id))}><RotateCcw /> إعادة الطلب</Button>
           </li>
         ))}</ul>
       )}
@@ -128,23 +409,80 @@ function Orders() {
 
 function Addresses() {
   const { addresses, addAddress, removeAddress, setDefaultAddress } = useStore();
-  const [f, setF] = useState({ label: "المنزل", area: "", details: "" });
-  const add = (e: React.FormEvent) => {
+  const [apiAddrs, setApiAddrs] = useState<CustomerAddress[] | null>(null);
+  const [zones, setZones] = useState<ApiDeliveryZone[]>([]);
+  const [f, setF] = useState({ label: "المنزل", area: "", zoneId: "", details: "" });
+  const isApiSession = Boolean(getAccessToken("customer"));
+
+  useEffect(() => {
+    storefrontApi.getDeliveryZones().then((r) => setZones(r.data)).catch(() => {});
+    if (!isApiSession) return;
+    accountApi.listAddresses().then((r) => setApiAddrs(r.data)).catch(() => {});
+  }, [isApiSession]);
+
+  const add = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isApiSession && zones.length) {
+      if (!f.zoneId || !f.details.trim()) { toast.error("اختر المنطقة واكتب العنوان بالتفصيل"); return; }
+      try {
+        const res = await accountApi.createAddress({ label: f.label, zoneId: f.zoneId, details: f.details.trim() });
+        setApiAddrs((list) => [...(list ?? []), res.data]);
+        setF({ label: "المنزل", area: "", zoneId: "", details: "" });
+        toast.success("تم حفظ العنوان");
+      } catch (err) {
+        toast.error(err instanceof ApiProblemError ? err.messageAr : "تعذر حفظ العنوان");
+      }
+      return;
+    }
     if (!f.area.trim() || !f.details.trim()) { toast.error("اكتب المنطقة والعنوان بالتفصيل"); return; }
-    addAddress(f); setF({ label: "المنزل", area: "", details: "" }); toast.success("تم حفظ العنوان");
+    addAddress({ label: f.label, area: f.area, details: f.details });
+    setF({ label: "المنزل", area: "", zoneId: "", details: "" });
+    toast.success("تم حفظ العنوان");
   };
+
+  const list = apiAddrs ?? addresses.map((a) => ({ ...a, zoneId: "", city: "", district: a.area }));
+
   return (
     <>
       <h1 className="mb-6 text-3xl font-extrabold">عناويني</h1>
-      {addresses.length === 0 ? <Empty icon={MapPin} text="لم تحفظ أي عنوان بعد." /> : (
-        <ul className="mb-6 grid gap-4 md:grid-cols-2">{addresses.map((a) => (
+      {list.length === 0 ? <Empty icon={MapPin} text="لم تحفظ أي عنوان بعد." /> : (
+        <ul className="mb-6 grid gap-4 md:grid-cols-2">{list.map((a) => (
           <li key={a.id} className={`rounded-2xl border bg-card p-5 shadow-card ${a.isDefault ? "border-gold" : "border-border"}`}>
             <div className="mb-2 flex items-center gap-2"><MapPin className="h-5 w-5 text-gold" /><b>{a.label}</b>{a.isDefault && <span className="rounded-full bg-secondary px-2 py-0.5 text-xs font-bold text-brown">★ الافتراضي</span>}</div>
-            <p className="text-sm text-muted-foreground">{a.area} — {a.details}</p>
+            <p className="text-sm text-muted-foreground">{[a.city, a.district || ("area" in a ? a.area : "")].filter(Boolean).join(" - ")} — {a.details}</p>
             <div className="mt-3 flex gap-2">
-              {!a.isDefault && <Button variant="cream" size="sm" className="h-10" onClick={() => setDefaultAddress(a.id)}><Star /> اجعله الافتراضي</Button>}
-              <Button variant="outline" size="sm" className="h-10 text-destructive" onClick={() => removeAddress(a.id)}><Trash2 /> حذف</Button>
+              {!a.isDefault && (
+                <Button
+                  variant="cream"
+                  size="sm"
+                  className="h-10"
+                  onClick={async () => {
+                    if (apiAddrs) {
+                      await accountApi.setDefaultAddress(a.id).catch(() => {});
+                      setApiAddrs((cur) => cur?.map((x) => ({ ...x, isDefault: x.id === a.id })) ?? null);
+                    } else {
+                      setDefaultAddress(a.id);
+                    }
+                  }}
+                >
+                  <Star /> اجعله الافتراضي
+                </Button>
+              )}
+              <Button
+                variant="outline"
+                size="sm"
+                className="h-10 text-destructive"
+                onClick={async () => {
+                  if (apiAddrs) {
+                    await accountApi.deleteAddress(a.id).catch(() => {});
+                    setApiAddrs((cur) => cur?.filter((x) => x.id !== a.id) ?? null);
+                  } else {
+                    removeAddress(a.id);
+                  }
+                }}
+              >
+                <Trash2 /> حذف
+              </Button>
             </div>
           </li>
         ))}</ul>
@@ -152,7 +490,14 @@ function Addresses() {
       <form onSubmit={add} className="mt-6 grid gap-3 rounded-2xl border border-border bg-card p-5 shadow-card md:grid-cols-3">
         <b className="md:col-span-3">إضافة عنوان جديد</b>
         <select className={input} value={f.label} onChange={(e) => setF({ ...f, label: e.target.value })}><option>المنزل</option><option>العمل</option><option>أخرى</option></select>
-        <input className={input} placeholder="المنطقة (مثال: مدينة نصر)" value={f.area} onChange={(e) => setF({ ...f, area: e.target.value })} />
+        {isApiSession && zones.length ? (
+          <select className={input} value={f.zoneId} onChange={(e) => setF({ ...f, zoneId: e.target.value })}>
+            <option value="">اختر المنطقة</option>
+            {zones.map((z) => <option key={z.id} value={z.id}>{z.city} — {z.district}</option>)}
+          </select>
+        ) : (
+          <input className={input} placeholder="المنطقة (مثال: مدينة نصر)" value={f.area} onChange={(e) => setF({ ...f, area: e.target.value })} />
+        )}
         <input className={input} placeholder="الشارع، العمارة، الدور" value={f.details} onChange={(e) => setF({ ...f, details: e.target.value })} />
         <Button type="submit" variant="gold" className="h-11 md:col-span-3">حفظ العنوان</Button>
       </form>
@@ -176,14 +521,36 @@ function Favorites() {
 function Profile() {
   const { user, login } = useStore();
   const [f, setF] = useState(user!);
+  const [busy, setBusy] = useState(false);
   return (
     <>
       <h1 className="mb-6 text-3xl font-extrabold">الملف الشخصي</h1>
-      <form onSubmit={(e) => { e.preventDefault(); if (!/^01\d{9}$/.test(f.phone)) { toast.error("رقم الموبايل غير صحيح"); return; } login(f); toast.success("تم حفظ البيانات"); }} className="grid max-w-xl gap-4 rounded-2xl border border-border bg-card p-6 shadow-card">
+      <form
+        onSubmit={async (e) => {
+          e.preventDefault();
+          if (getAccessToken("customer")) {
+            setBusy(true);
+            try {
+              const updated = await accountApi.updateProfile({ name: f.name.trim(), email: f.email.trim() || null });
+              login({ name: updated.name, phone: updated.phone, email: updated.email ?? "" });
+              toast.success("تم حفظ البيانات");
+            } catch (err) {
+              toast.error(err instanceof ApiProblemError ? err.messageAr : "تعذر حفظ البيانات");
+            } finally {
+              setBusy(false);
+            }
+            return;
+          }
+          if (!/^01\d{9}$/.test(f.phone)) { toast.error("رقم الموبايل غير صحيح"); return; }
+          login(f);
+          toast.success("تم حفظ البيانات");
+        }}
+        className="grid max-w-xl gap-4 rounded-2xl border border-border bg-card p-6 shadow-card"
+      >
         <label className="text-sm font-semibold">الاسم<input className={`${input} mt-1`} value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} /></label>
-        <label className="text-sm font-semibold">رقم الموبايل<input dir="ltr" className={`${input} mt-1 text-right`} value={f.phone} onChange={(e) => setF({ ...f, phone: e.target.value })} /></label>
-        <label className="text-sm font-semibold">البريد الإلكتروني<input type="email" className={`${input} mt-1`} value={f.email} onChange={(e) => setF({ ...f, email: e.target.value })} /></label>
-        <Button type="submit" variant="gold" className="h-12">حفظ التغييرات</Button>
+        <label className="text-sm font-semibold">رقم الموبايل<input dir="ltr" disabled={Boolean(getAccessToken("customer"))} className={`${input} mt-1 text-right disabled:opacity-60`} value={f.phone} onChange={(e) => setF({ ...f, phone: e.target.value })} /></label>
+        <label className="text-sm font-semibold">البريد الإلكتروني<input type="email" dir="ltr" className={`${input} mt-1 text-right`} value={f.email} onChange={(e) => setF({ ...f, email: e.target.value })} /></label>
+        <Button type="submit" variant="gold" disabled={busy} className="h-12">{busy ? "جارٍ الحفظ..." : "حفظ التغييرات"}</Button>
       </form>
     </>
   );

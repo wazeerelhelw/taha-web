@@ -7,6 +7,7 @@ import {
   FileSpreadsheet,
   Globe,
   History,
+  KeyRound,
   Mail,
   MapPin,
   Plus,
@@ -19,7 +20,7 @@ import {
   Trash2,
   Upload,
 } from "lucide-react";
-import { useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
@@ -40,6 +41,9 @@ import {
 import { useStore } from "@/lib/store";
 import { cn } from "@/lib/utils";
 import { roleLabels } from "./admin";
+import { adminApi } from "@/lib/api/admin";
+import { ApiProblemError, fromMinor, getAccessToken, isNetworkError, toMinor } from "@/lib/api/client";
+import { onWsInvalidate } from "@/lib/api/ws";
 
 export const Route = createFileRoute("/admin/settings")({
   head: () => ({
@@ -56,6 +60,17 @@ export const Route = createFileRoute("/admin/settings")({
 });
 
 type TabId = "permissions" | "store" | "delivery" | "contact" | "smtp" | "notifications" | "audit";
+
+function unwrapSection(res: { data: Record<string, unknown>; etag: string | null } | null): {
+  value: Record<string, unknown> | null;
+  etag: string | null;
+} {
+  if (!res?.data) return { value: null, etag: null };
+  const val = (res.data["value"] ?? res.data) as Record<string, unknown>;
+  const etag =
+    res.etag ?? (typeof res.data["version"] === "number" ? String(res.data["version"]) : null);
+  return { value: val, etag };
+}
 
 const roleKeys: RoleKey[] = ["gm", "branch", "orders", "content"];
 
@@ -82,6 +97,150 @@ function AdminSettings() {
     district: "",
     deliveryCost: settings.store.deliveryFee,
   });
+  const [etags, setEtags] = useState<Record<string, string | null>>({});
+  const [userVersions, setUserVersions] = useState<Record<string, number>>({});
+  const [zoneVersions, setZoneVersions] = useState<Record<string, number>>({});
+  const [apiAudit, setApiAudit] = useState<{ action: string; by: string; at: string }[]>([]);
+  const [testingSmtp, setTestingSmtp] = useState(false);
+
+  const loadBackendSettings = useCallback(async () => {
+    if (!getAccessToken("staff")) return;
+    try {
+      const [
+        storeRes,
+        contactRes,
+        smtpRes,
+        notifRes,
+        seoRes,
+        permRes,
+        zonesRes,
+        usersRes,
+        auditRes,
+      ] = await Promise.all([
+        adminApi.getSettings<Record<string, unknown>>("store").catch(() => null),
+        adminApi.getSettings<Record<string, unknown>>("contact").catch(() => null),
+        adminApi.getSettings<Record<string, unknown>>("smtp").catch(() => null),
+        adminApi.getSettings<Record<string, unknown>>("notifications").catch(() => null),
+        adminApi.getSettings<Record<string, unknown>>("seo").catch(() => null),
+        adminApi.getPermissions().catch(() => null),
+        adminApi.listDeliveryZones().catch(() => null),
+        adminApi.listUsers().catch(() => null),
+        adminApi.listAuditLogs({ limit: 50 }).catch(() => null),
+      ]);
+
+      const storeUnwrapped = unwrapSection(storeRes);
+      const contactUnwrapped = unwrapSection(contactRes);
+      const smtpUnwrapped = unwrapSection(smtpRes);
+      const notifUnwrapped = unwrapSection(notifRes);
+      const seoUnwrapped = unwrapSection(seoRes);
+      const permEtag =
+        permRes?.etag ??
+        (typeof (permRes?.data as Record<string, unknown> | undefined)?.["version"] === "number"
+          ? String((permRes?.data as Record<string, unknown>)["version"])
+          : null);
+
+      setEtags({
+        store: storeUnwrapped.etag,
+        contact: contactUnwrapped.etag,
+        smtp: smtpUnwrapped.etag,
+        notifications: notifUnwrapped.etag,
+        seo: seoUnwrapped.etag,
+        permissions: permEtag,
+      });
+
+      const nextUserVersions: Record<string, number> = {};
+      const mappedUsers: AdminUser[] | null = usersRes?.data
+        ? (usersRes.data as Record<string, unknown>[]).map((u) => {
+            const id = String(u["id"] || "");
+            if (typeof u["version"] === "number") nextUserVersions[id] = u["version"];
+            const br = branches.find((b) => b.id === u["branchId"]);
+            return {
+              id,
+              name: String(u["name"] || ""),
+              email: String(u["email"] || ""),
+              role: (u["role"] || "orders") as RoleKey,
+              branch: br ? br.name : u["branchId"] ? String(u["branchId"]) : "كل الفروع",
+              active: u["isActive"] !== false && u["active"] !== false,
+            };
+          })
+        : null;
+      if (mappedUsers) setUserVersions(nextUserVersions);
+
+      const nextZoneVersions: Record<string, number> = {};
+      const mappedZones: DeliveryZone[] | null = zonesRes?.data
+        ? (zonesRes.data as Record<string, unknown>[]).map((z) => {
+            const id = String(z["id"] || "");
+            if (typeof z["version"] === "number") nextZoneVersions[id] = z["version"];
+            return {
+              id,
+              city: String(z["city"] || ""),
+              district: String(z["district"] || ""),
+              deliveryCost:
+                typeof z["deliveryCostMinor"] === "number"
+                  ? fromMinor(z["deliveryCostMinor"])
+                  : Number(z["deliveryCost"] ?? 0),
+              active: z["isActive"] !== false && z["active"] !== false,
+            };
+          })
+        : null;
+      if (mappedZones) setZoneVersions(nextZoneVersions);
+
+      if (auditRes?.data) {
+        setApiAudit(
+          (auditRes.data as Record<string, unknown>[]).map((a) => ({
+            action: String(a["action"] || a["event"] || ""),
+            by: String(a["actorName"] || a["actorEmail"] || a["by"] || "النظام"),
+            at: String(a["createdAt"] || a["at"] || new Date().toISOString()),
+          })),
+        );
+      }
+
+      const storeVal = storeUnwrapped.value;
+      const mappedStore = storeVal
+        ? {
+            ...settings.store,
+            ...(storeVal as Partial<typeof settings.store>),
+            ...(typeof storeVal["deliveryFeeMinor"] === "number"
+              ? { deliveryFee: fromMinor(storeVal["deliveryFeeMinor"]) }
+              : {}),
+            ...(typeof storeVal["freeDeliveryAboveMinor"] === "number"
+              ? { freeDeliveryAbove: fromMinor(storeVal["freeDeliveryAboveMinor"]) }
+              : {}),
+            ...(typeof storeVal["minOrderAmountMinor"] === "number"
+              ? { minOrderAmount: fromMinor(storeVal["minOrderAmountMinor"]) }
+              : {}),
+          }
+        : undefined;
+
+      setSettings({
+        ...settings,
+        ...(mappedStore ? { store: mappedStore } : {}),
+        ...(contactUnwrapped.value ? { contact: { ...settings.contact, ...(contactUnwrapped.value as Partial<typeof settings.contact>) } } : {}),
+        ...(smtpUnwrapped.value ? { smtp: { ...settings.smtp, ...(smtpUnwrapped.value as Partial<typeof settings.smtp>) } } : {}),
+        ...(notifUnwrapped.value ? { notifications: { ...settings.notifications, ...(notifUnwrapped.value as Partial<typeof settings.notifications>) } } : {}),
+        ...(seoUnwrapped.value ? { seo: { ...settings.seo, ...(seoUnwrapped.value as Partial<typeof settings.seo>) } } : {}),
+        ...(permRes?.data?.matrix ? { permissions: permRes.data.matrix as Record<RoleKey, PermissionModule[]> } : {}),
+        ...(mappedUsers && mappedUsers.length ? { users: mappedUsers } : {}),
+        ...(mappedZones && mappedZones.length ? { deliveryZones: mappedZones } : {}),
+      });
+    } catch {
+      // Offline fallback
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    void loadBackendSettings();
+    const handler = () => void loadBackendSettings();
+    window.addEventListener("abutaha-staff-ready", handler);
+    const unsubWs = onWsInvalidate(["settings", "delivery-zones", "users", "permissions"], () => {
+      if (getAccessToken("staff")) void loadBackendSettings();
+    });
+    return () => {
+      window.removeEventListener("abutaha-staff-ready", handler);
+      unsubWs();
+    };
+  }, [loadBackendSettings]);
 
   const tabs: { id: TabId; label: string; icon: typeof ShieldCheck }[] = [
     { id: "permissions", label: "المستخدمون والصلاحيات", icon: ShieldCheck },
@@ -93,15 +252,28 @@ function AdminSettings() {
     { id: "audit", label: "سجل العمليات", icon: History },
   ];
 
-  const togglePerm = (role: RoleKey, mod: PermissionModule) => {
+  const togglePerm = async (role: RoleKey, mod: PermissionModule) => {
     if (role === "gm") return; // Prevent locking out General Manager
     const current = settings.permissions[role];
     const next = current.includes(mod) ? current.filter((m) => m !== mod) : [...current, mod];
-    setSettings({ ...settings, permissions: { ...settings.permissions, [role]: next } });
+    const nextMatrix = { ...settings.permissions, [role]: next };
+    setSettings({ ...settings, permissions: nextMatrix });
+    if (getAccessToken("staff")) {
+      try {
+        const res = await adminApi.savePermissions(nextMatrix as unknown as Record<RoleKey, never[]>, etags["permissions"] ?? undefined);
+        setEtags((prev) => ({ ...prev, permissions: res.etag ?? prev["permissions"] ?? null }));
+      } catch (err) {
+        if (err instanceof ApiProblemError) {
+          toast.error(err.messageAr || "تعذر حفظ الصلاحيات");
+          void loadBackendSettings();
+          return;
+        }
+      }
+    }
     toast.success("تم تحديث الصلاحيات");
   };
 
-  const addUser = (e: FormEvent) => {
+  const addUser = async (e: FormEvent) => {
     e.preventDefault();
     const name = newUser.name.trim();
     const email = newUser.email.trim().toLowerCase();
@@ -110,13 +282,37 @@ function AdminSettings() {
       toast.error("أدخل اسم المستخدم والبريد الإلكتروني");
       return;
     }
-    if (password.length < 6) {
+    if (!getAccessToken("staff") && password.length < 6) {
       toast.error("كلمة المرور يجب أن تكون 6 أحرف على الأقل");
       return;
     }
     if (settings.users.some((u) => u.email.toLowerCase() === email)) {
       toast.error("هذا البريد الإلكتروني مسجل بالفعل");
       return;
+    }
+    if (getAccessToken("staff")) {
+      try {
+        const br = branches.find((b) => b.name === newUser.branch);
+        await adminApi.createUser({
+          name,
+          email,
+          role: newUser.role,
+          branchId: br ? br.id : null,
+        });
+        await loadBackendSettings();
+        setNewUser({ name: "", email: "", password: "", role: "orders", branch: "كل الفروع" });
+        toast.success(`تمت دعوة المستخدم ${name} وإرسال رابط تعيين كلمة المرور إلى بريده`);
+        return;
+      } catch (err) {
+        if (err instanceof ApiProblemError) {
+          toast.error(err.messageAr || "تعذر إضافة المستخدم");
+          return;
+        }
+        if (!isNetworkError(err)) {
+          toast.error("تعذر إضافة المستخدم");
+          return;
+        }
+      }
     }
     const created: AdminUser = {
       id: `u-${crypto.randomUUID().slice(0, 6)}`,
@@ -132,26 +328,64 @@ function AdminSettings() {
     toast.success(`تمت إضافة المستخدم ${name}`);
   };
 
-  const updateUser = (id: string, patch: Partial<AdminUser>) => {
+  const updateUser = async (id: string, patch: Partial<AdminUser>) => {
     setSettings({
       ...settings,
       users: settings.users.map((u) => (u.id === id ? { ...u, ...patch } : u)),
     });
+    if (getAccessToken("staff")) {
+      try {
+        const br = patch.branch ? branches.find((b) => b.name === patch.branch) : undefined;
+        await adminApi.updateUser(
+          id,
+          {
+            ...(patch.role ? { role: patch.role } : {}),
+            ...(patch.active !== undefined ? { active: patch.active } : {}),
+            ...(patch.branch ? { branchId: br ? br.id : null } : {}),
+          },
+          userVersions[id] !== undefined ? String(userVersions[id]) : undefined,
+        );
+        await loadBackendSettings();
+      } catch (err) {
+        if (err instanceof ApiProblemError) {
+          toast.error(err.messageAr || "تعذر تحديث المستخدم");
+          await loadBackendSettings();
+          return;
+        }
+      }
+    }
     toast.success("تم تحديث بيانات المستخدم");
   };
 
-  const removeUser = (id: string) => {
+  const removeUser = async (id: string) => {
     const target = settings.users.find((u) => u.id === id);
     if (!target) return;
     if (target.role === "gm" && settings.users.filter((u) => u.role === "gm").length <= 1) {
       toast.error("لا يمكن حذف آخر مدير عام");
       return;
     }
+    if (getAccessToken("staff")) {
+      try {
+        await adminApi.updateUser(
+          id,
+          { active: false },
+          userVersions[id] !== undefined ? String(userVersions[id]) : undefined,
+        );
+        await loadBackendSettings();
+        toast.success(`تم حذف ${target.name}`);
+        return;
+      } catch (err) {
+        if (err instanceof ApiProblemError) {
+          toast.error(err.messageAr || "تعذر حذف المستخدم");
+          return;
+        }
+      }
+    }
     setSettings({ ...settings, users: settings.users.filter((u) => u.id !== id) });
     toast.success(`تم حذف ${target.name}`);
   };
 
-  const addZone = (e: FormEvent) => {
+  const addZone = async (e: FormEvent) => {
     e.preventDefault();
     const city = newZone.city.trim();
     const district = newZone.district.trim();
@@ -168,6 +402,25 @@ function AdminSettings() {
       toast.error("هذه المنطقة مسجلة بالفعل");
       return;
     }
+    if (getAccessToken("staff")) {
+      try {
+        await adminApi.createDeliveryZone({
+          city,
+          district,
+          deliveryCostMinor: toMinor(deliveryCost),
+          active: true,
+        });
+        await loadBackendSettings();
+        setNewZone({ city, district: "", deliveryCost: settings.store.deliveryFee });
+        toast.success(`تمت إضافة منطقة ${city} — ${district}`);
+        return;
+      } catch (err) {
+        if (err instanceof ApiProblemError) {
+          toast.error(err.messageAr || "تعذر إضافة منطقة التوصيل");
+          return;
+        }
+      }
+    }
     const created: DeliveryZone = {
       id: `dz-${crypto.randomUUID().slice(0, 6)}`,
       city,
@@ -180,16 +433,49 @@ function AdminSettings() {
     toast.success(`تمت إضافة منطقة ${city} — ${district}`);
   };
 
-  const updateZone = (id: string, patch: Partial<DeliveryZone>) => {
+  const updateZone = async (id: string, patch: Partial<DeliveryZone>) => {
     setSettings({
       ...settings,
       deliveryZones: settings.deliveryZones.map((z) => (z.id === id ? { ...z, ...patch } : z)),
     });
+    if (getAccessToken("staff")) {
+      try {
+        await adminApi.updateDeliveryZone(
+          id,
+          {
+            ...(patch.city !== undefined ? { city: patch.city } : {}),
+            ...(patch.district !== undefined ? { district: patch.district } : {}),
+            ...(patch.deliveryCost !== undefined ? { deliveryCostMinor: toMinor(patch.deliveryCost) } : {}),
+            ...(patch.active !== undefined ? { active: patch.active } : {}),
+          },
+          zoneVersions[id] !== undefined ? String(zoneVersions[id]) : undefined,
+        );
+        await loadBackendSettings();
+      } catch (err) {
+        if (err instanceof ApiProblemError) {
+          toast.error(err.messageAr || "تعذر تحديث منطقة التوصيل");
+          await loadBackendSettings();
+        }
+      }
+    }
   };
 
-  const removeZone = (id: string) => {
+  const removeZone = async (id: string) => {
     const target = settings.deliveryZones.find((z) => z.id === id);
     if (!target) return;
+    if (getAccessToken("staff")) {
+      try {
+        await adminApi.deleteDeliveryZone(id);
+        await loadBackendSettings();
+        toast.success(`تم حذف منطقة ${target.city} — ${target.district}`);
+        return;
+      } catch (err) {
+        if (err instanceof ApiProblemError) {
+          toast.error(err.messageAr || "تعذر حذف المنطقة");
+          return;
+        }
+      }
+    }
     setSettings({ ...settings, deliveryZones: settings.deliveryZones.filter((z) => z.id !== id) });
     toast.success(`تم حذف منطقة ${target.city} — ${target.district}`);
   };
@@ -198,6 +484,32 @@ function AdminSettings() {
     if (!file) return;
     setZoneImporting(true);
     try {
+      if (getAccessToken("staff")) {
+        try {
+          const res = await adminApi.importExcel("delivery-zones", file);
+          await loadBackendSettings();
+          const imported = Number(res.created ?? res.imported ?? 0);
+          const updated = Number(res.updated ?? 0);
+          const errs = Array.isArray(res.errors) ? res.errors : [];
+          if (errs.length > 0) {
+            const firstMsg = errs[0]?.messageAr || errs[0]?.message || "خطأ في الصف";
+            toast.warning(`تمت إضافة ${imported} وتحديث ${updated} مع ${errs.length} أخطاء (${firstMsg})`);
+          } else if (imported + updated > 0) {
+            toast.success(`تم استيراد ${imported} منطقة جديدة وتحديث ${updated} منطقة`);
+          } else {
+            toast.info("لا توجد مناطق صالحة للاستيراد");
+          }
+          return;
+        } catch (err) {
+          if (err instanceof ApiProblemError) {
+            const firstErr = err.errors?.[0]?.messageAr;
+            toast.error(firstErr ? `${err.messageAr}: ${firstErr}` : err.messageAr || "تعذر استيراد مناطق التوصيل");
+            return;
+          }
+          if (!isNetworkError(err)) throw err;
+        }
+      }
+
       const { zones, errors } = await importDeliveryZonesFromExcelFile(file);
       const merged = [...settings.deliveryZones];
       let added = 0;
@@ -240,7 +552,8 @@ function AdminSettings() {
     return true;
   });
 
-  const filteredAudit = audit.filter(
+  const effectiveAudit = apiAudit.length ? apiAudit : audit;
+  const filteredAudit = effectiveAudit.filter(
     (a) =>
       !auditQuery ||
       a.action.toLowerCase().includes(auditQuery.trim().toLowerCase()) ||
@@ -467,16 +780,38 @@ function AdminSettings() {
                         </div>
                       </td>
                       <td>
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="icon"
-                          className="h-9 w-9 text-destructive"
-                          aria-label={`حذف ${u.name}`}
-                          onClick={() => removeUser(u.id)}
-                        >
-                          <Trash2 className="h-4 w-4" />
-                        </Button>
+                        <div className="flex items-center gap-1">
+                          {getAccessToken("staff") && (
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon"
+                              className="h-9 w-9 text-gold"
+                              title="إرسال رابط تعيين كلمة المرور"
+                              aria-label={`إعادة تعيين كلمة مرور ${u.name}`}
+                              onClick={async () => {
+                                try {
+                                  await adminApi.resetUserPassword(u.id);
+                                  toast.success(`تم إرسال رابط تعيين كلمة المرور إلى ${u.email}`);
+                                } catch (err) {
+                                  toast.error(err instanceof ApiProblemError ? err.messageAr : "تعذر إرسال الرابط");
+                                }
+                              }}
+                            >
+                              <KeyRound className="h-4 w-4" />
+                            </Button>
+                          )}
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon"
+                            className="h-9 w-9 text-destructive"
+                            aria-label={`حذف ${u.name}`}
+                            onClick={() => removeUser(u.id)}
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </Button>
+                        </div>
                       </td>
                     </tr>
                   ))}
@@ -491,8 +826,32 @@ function AdminSettings() {
       {tab === "store" && (
         <form
           className="space-y-5"
-          onSubmit={(e) => {
+          onSubmit={async (e) => {
             e.preventDefault();
+            if (getAccessToken("staff")) {
+              try {
+                const payload = {
+                  storeName: settings.store.storeName,
+                  currencyLabel: settings.store.currencyLabel,
+                  currencyCode: settings.store.currencyCode,
+                  deliveryFeeMinor: toMinor(settings.store.deliveryFee),
+                  freeDeliveryAboveMinor: toMinor(settings.store.freeDeliveryAbove),
+                  minOrderAmountMinor: toMinor(settings.store.minOrderAmount),
+                  taxPercent: settings.store.taxPercent,
+                  orderPrefix: settings.store.orderPrefix,
+                  acceptOrders: settings.store.acceptOrders,
+                  maintenanceMode: settings.store.maintenanceMode,
+                  payments: settings.store.payments,
+                };
+                const res = await adminApi.saveSettings("store", payload, etags["store"] ?? undefined);
+                setEtags((prev) => ({ ...prev, store: res.etag ?? prev["store"] ?? null }));
+              } catch (err) {
+                if (err instanceof ApiProblemError) {
+                  toast.error(err.messageAr || "تعذر حفظ إعدادات المتجر");
+                  return;
+                }
+              }
+            }
             toast.success("تم حفظ إعدادات المتجر");
           }}
         >
@@ -647,7 +1006,22 @@ function AdminSettings() {
               type="button"
               variant="outline"
               className="h-10 rounded-xl"
-              onClick={() => {
+              onClick={async () => {
+                if (getAccessToken("staff")) {
+                  try {
+                    const blob = await adminApi.downloadTemplate("delivery-zones");
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement("a");
+                    a.href = url;
+                    a.download = "abutaha-delivery-zones-template.xlsx";
+                    a.click();
+                    URL.revokeObjectURL(url);
+                    toast.success("تم تنزيل قالب مناطق التوصيل");
+                    return;
+                  } catch {
+                    // Fall through to local template
+                  }
+                }
                 downloadDeliveryZonesTemplate();
                 toast.success("تم تنزيل قالب مناطق التوصيل");
               }}
@@ -659,7 +1033,22 @@ function AdminSettings() {
               type="button"
               variant="outline"
               className="h-10 rounded-xl"
-              onClick={() => {
+              onClick={async () => {
+                if (getAccessToken("staff")) {
+                  try {
+                    const blob = await adminApi.exportExcel("delivery-zones");
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement("a");
+                    a.href = url;
+                    a.download = `abutaha-delivery-zones-${new Date().toISOString().slice(0, 10)}.xlsx`;
+                    a.click();
+                    URL.revokeObjectURL(url);
+                    toast.success("تم تصدير مناطق التوصيل إلى Excel");
+                    return;
+                  } catch {
+                    // Fall through to local export
+                  }
+                }
                 exportDeliveryZonesToExcel(filteredZones);
                 toast.success(`تم تصدير ${filteredZones.length} منطقة إلى Excel`);
               }}
@@ -839,8 +1228,19 @@ function AdminSettings() {
       {tab === "contact" && (
         <form
           className="space-y-5"
-          onSubmit={(e) => {
+          onSubmit={async (e) => {
             e.preventDefault();
+            if (getAccessToken("staff")) {
+              try {
+                const res = await adminApi.saveSettings("contact", settings.contact, etags["contact"] ?? undefined);
+                setEtags((prev) => ({ ...prev, contact: res.etag ?? prev["contact"] ?? null }));
+              } catch (err) {
+                if (err instanceof ApiProblemError) {
+                  toast.error(err.messageAr || "تعذر حفظ بيانات التواصل");
+                  return;
+                }
+              }
+            }
             toast.success("تم حفظ بيانات التواصل والموقع");
           }}
         >
@@ -945,8 +1345,21 @@ function AdminSettings() {
       {tab === "smtp" && (
         <form
           className="space-y-5"
-          onSubmit={(e) => {
+          onSubmit={async (e) => {
             e.preventDefault();
+            if (getAccessToken("staff")) {
+              try {
+                const res = await adminApi.saveSettings("smtp", settings.smtp, etags["smtp"] ?? undefined);
+                setEtags((prev) => ({ ...prev, smtp: res.etag ?? prev["smtp"] ?? null }));
+                toast.success("تم حفظ إعدادات SMTP");
+                return;
+              } catch (err) {
+                if (err instanceof ApiProblemError) {
+                  toast.error(err.messageAr || "تعذر حفظ إعدادات SMTP");
+                  return;
+                }
+              }
+            }
             toast.success("تم حفظ إعدادات SMTP محلياً");
           }}
         >
@@ -1073,16 +1486,29 @@ function AdminSettings() {
             <Button
               type="button"
               variant="outline"
+              disabled={testingSmtp}
               className="h-11"
-              onClick={() => {
+              onClick={async () => {
                 if (!settings.smtp.host || !settings.smtp.fromEmail) {
                   toast.error("أكمل بيانات الخادم وبريد المرسل أولاً");
                   return;
                 }
-                toast.info("الإعدادات صالحة للحفظ. إرسال البريد الفعلي يتطلب ربط خادم خلفي (Backend API).");
+                if (getAccessToken("staff")) {
+                  setTestingSmtp(true);
+                  try {
+                    await adminApi.testSmtp();
+                    toast.success("تم إرسال رسالة الاختبار عبر SMTP بنجاح");
+                  } catch (err) {
+                    toast.error(err instanceof ApiProblemError ? err.messageAr : "فشل اختبار إرسال SMTP");
+                  } finally {
+                    setTestingSmtp(false);
+                  }
+                  return;
+                }
+                toast.info("الإعدادات صالحة للحفظ. إرسال البريد الفعلي يتطلب تسجيل الدخول.");
               }}
             >
-              <Send className="h-4 w-4" /> اختبار الإعدادات
+              <Send className="h-4 w-4" /> {testingSmtp ? "جاري الاختبار..." : "اختبار الإعدادات"}
             </Button>
           </div>
         </form>
@@ -1092,8 +1518,26 @@ function AdminSettings() {
       {tab === "notifications" && (
         <form
           className="space-y-5"
-          onSubmit={(e) => {
+          onSubmit={async (e) => {
             e.preventDefault();
+            if (getAccessToken("staff")) {
+              try {
+                const [nRes, sRes] = await Promise.all([
+                  adminApi.saveSettings("notifications", settings.notifications, etags["notifications"] ?? undefined),
+                  adminApi.saveSettings("seo", settings.seo, etags["seo"] ?? undefined),
+                ]);
+                setEtags((prev) => ({
+                  ...prev,
+                  notifications: nRes.etag ?? prev["notifications"] ?? null,
+                  seo: sRes.etag ?? prev["seo"] ?? null,
+                }));
+              } catch (err) {
+                if (err instanceof ApiProblemError) {
+                  toast.error(err.messageAr || "تعذر حفظ الإعدادات");
+                  return;
+                }
+              }
+            }
             toast.success("تم حفظ إعدادات الإشعارات و SEO");
           }}
         >

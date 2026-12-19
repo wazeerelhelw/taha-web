@@ -6,6 +6,68 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/compone
 import { downloadExcelTemplate, exportRecordsToExcel, importRecordsFromExcelFile } from "@/lib/excel";
 import { recordId, type RecordKind, type ShopRecord } from "@/lib/shop-records";
 import { useStore } from "@/lib/store";
+import { adminApi } from "@/lib/api/admin";
+import { ApiProblemError, getAccessToken, isNetworkError } from "@/lib/api/client";
+
+const importFieldLabels: Record<string, string> = {
+  group: "المجموعة (القيم المسموحة: eastern أو western)",
+  categoryId: "القسم (categoryId — القيم المتاحة: eastern, kunafa, basbousa, gateau, western, biscuits, offers)",
+  category: "القسم",
+  name: "الاسم",
+  slug: "الرابط المختصر (slug)",
+  sku: "كود الصنف (SKU)",
+  priceMinor: "السعر",
+  price: "السعر",
+  stock: "الكمية / المخزون",
+  minStock: "الحد الأدنى للمخزون",
+  unit: "الوحدة",
+  imageUrl: "رابط الصورة",
+  image: "رابط الصورة",
+  city: "المدينة (cairo أو giza)",
+  address: "العنوان",
+  phone: "رقم الهاتف",
+  hours: "ساعات العمل",
+  lat: "خط العرض (lat)",
+  lng: "خط الطول (lng)",
+  code: "الكود",
+  title: "العنوان",
+  type: "نوع الخصم (fixed أو percent)",
+  value: "قيمة الخصم",
+  minOrderMinor: "الحد الأدنى للطلب",
+  minOrder: "الحد الأدنى للطلب",
+  expiresOn: "تاريخ الانتهاء (YYYY-MM-DD)",
+  expires: "تاريخ الانتهاء",
+  district: "الحي / المنطقة",
+  deliveryCostMinor: "تكلفة التوصيل",
+  deliveryCost: "تكلفة التوصيل",
+};
+
+function formatImportError(
+  raw: { row?: number; path?: string; message?: string; messageAr?: string },
+  fallbackIndex: number,
+): { row: number; message: string } {
+  const path = raw.path ?? "";
+  const match = path.match(/^rows\[(\d+)\](?:\.(.+))?$/);
+  const row = raw.row ?? (match ? Number(match[1]) + 2 : fallbackIndex + 1);
+  const fieldKey = match?.[2] ?? path.split(".").pop() ?? "";
+  const fieldLabel = importFieldLabels[fieldKey] ?? fieldKey;
+  const msg = raw.messageAr || raw.message || "قيمة غير صحيحة";
+  return {
+    row,
+    message: fieldLabel ? `حقل «${fieldLabel}»: ${msg}` : msg,
+  };
+}
+
+function downloadBlob(blob: Blob, filename: string) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
 
 export function ExcelActions({
   kind,
@@ -21,7 +83,24 @@ export function ExcelActions({
   const [busy, setBusy] = useState(false);
   const [report, setReport] = useState<{ imported: number; updated: number; errors: { row: number; message: string }[] } | null>(null);
 
-  const handleExport = () => {
+  const handleExport = async () => {
+    if (getAccessToken("staff")) {
+      try {
+        const blob = await adminApi.exportExcel(kind);
+        downloadBlob(blob, fileName || `abutaha-${kind}-${new Date().toISOString().slice(0, 10)}.xlsx`);
+        toast.success("تم تصدير البيانات إلى Excel");
+        return;
+      } catch (err) {
+        if (err instanceof ApiProblemError) {
+          toast.error(err.messageAr || "تعذر تصدير الملف");
+          return;
+        }
+        if (!isNetworkError(err)) {
+          toast.error("تعذر تصدير الملف");
+          return;
+        }
+      }
+    }
     try {
       exportRecordsToExcel(kind, rows, fileName);
       toast.success(`تم تصدير ${rows.length} سجل إلى Excel`);
@@ -30,7 +109,24 @@ export function ExcelActions({
     }
   };
 
-  const handleTemplate = () => {
+  const handleTemplate = async () => {
+    if (getAccessToken("staff")) {
+      try {
+        const blob = await adminApi.downloadTemplate(kind);
+        downloadBlob(blob, `abutaha-${kind}-template.xlsx`);
+        toast.success("تم تنزيل قالب Excel الجاهز");
+        return;
+      } catch (err) {
+        if (err instanceof ApiProblemError) {
+          toast.error(err.messageAr || "تعذر تنزيل القالب");
+          return;
+        }
+        if (!isNetworkError(err)) {
+          toast.error("تعذر تنزيل القالب");
+          return;
+        }
+      }
+    }
     try {
       downloadExcelTemplate(kind);
       toast.success("تم تنزيل قالب Excel الجاهز");
@@ -43,6 +139,37 @@ export function ExcelActions({
     if (!file) return;
     setBusy(true);
     try {
+      if (getAccessToken("staff") && (kind === "products" || kind === "branches" || kind === "coupons")) {
+        try {
+          const res = await adminApi.importExcel(kind, file);
+          const imported = Number(res.created ?? res.imported ?? 0);
+          const updated = Number(res.updated ?? 0);
+          const errs = Array.isArray(res.errors) ? res.errors : [];
+          window.dispatchEvent(new Event("abutaha-staff-ready"));
+          if (errs.length > 0) {
+            setReport({
+              imported,
+              updated,
+              errors: errs.map((e, i) => formatImportError(e, i)),
+            });
+            toast.warning(`تم استيراد ${imported + updated} سجل مع ${errs.length} أخطاء`);
+          } else {
+            toast.success(`تم استيراد ${imported} سجل جديد وتحديث ${updated} سجل`);
+          }
+          return;
+        } catch (err) {
+          if (err instanceof ApiProblemError) {
+            const fieldErrs = err.errors?.length
+              ? err.errors.map((fe, i) => formatImportError(fe, i))
+              : [{ row: 1, message: err.messageAr || "يوجد أخطاء في ملف الاستيراد" }];
+            setReport({ imported: 0, updated: 0, errors: fieldErrs });
+            toast.error(err.messageAr || "تعذر استيراد الملف");
+            return;
+          }
+          if (!isNetworkError(err)) throw err;
+        }
+      }
+
       const { records, errors } = await importRecordsFromExcelFile(kind, file);
       const existingIds = new Set((cloud.records?.[kind] ?? []).map((r) => recordId(r)));
       let imported = 0;
@@ -113,10 +240,13 @@ export function ExcelActions({
           {report?.errors.length ? (
             <div className="mt-2 space-y-2">
               <p className="text-sm font-bold text-destructive">صفوف تعذر استيرادها ({report.errors.length}):</p>
-              <ul className="max-h-60 space-y-1.5 overflow-y-auto rounded-xl border border-destructive/30 bg-destructive/5 p-3 text-xs">
+              <ul className="max-h-64 space-y-2 overflow-y-auto rounded-xl border border-destructive/30 bg-destructive/5 p-3 text-xs">
                 {report.errors.map((err, i) => (
-                  <li key={i} className="break-words">
-                    <b>صف {err.row}:</b> {err.message}
+                  <li key={i} className="flex items-start gap-2 rounded-lg bg-card/80 px-2.5 py-2 leading-relaxed">
+                    <span className="shrink-0 rounded-md bg-destructive/10 px-2 py-0.5 font-extrabold text-destructive">
+                      صف {err.row}
+                    </span>
+                    <span className="text-foreground break-words">{err.message}</span>
                   </li>
                 ))}
               </ul>

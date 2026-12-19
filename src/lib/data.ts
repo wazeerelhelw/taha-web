@@ -25,17 +25,37 @@ export type ProductSeo = {
   faqAnswer?: string;
 };
 export type Product = {
-  id: string; name: string; category: CategoryId; group: "eastern" | "western";
+  id: string; slug?: string; name: string; category: CategoryId; group: "eastern" | "western";
   unit: string; price: number; image: string; gallery: string[];
   description: string; rating: number; reviews: number;
   tags: string[]; stock: number; minStock: number; sku: string;
-  sizes?: Size[]; weights?: string[]; addons?: Addon[]; seo?: ProductSeo; visible?: boolean; applicationVisible?: boolean;
+  sizes?: Size[]; weights?: string[]; weightOptions?: { id: string; label: string; multiplier?: number }[]; addons?: Addon[]; seo?: ProductSeo; visible?: boolean; applicationVisible?: boolean;
 };
 
 // Older product records without a visibility setting stay visible.
 export const isProductVisible = (product: Pick<Product, "visible">): boolean => product.visible !== false;
 // Application visibility is independent of the website and defaults to on.
 export const isProductApplicationVisible = (product: Pick<Product, "applicationVisible">): boolean => product.applicationVisible !== false;
+
+export function normalizeSearchText(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/[\u064B-\u065F\u0670]/g, "")
+    .replace(/[أإآ]/g, "ا")
+    .replace(/ة/g, "ه")
+    .replace(/ى/g, "ي")
+    .trim();
+}
+
+export function matchesProductSearch(product: Product, query: string): boolean {
+  const q = normalizeSearchText(query);
+  if (!q) return true;
+  const catName = categories.find((c) => c.id === product.category)?.name ?? "";
+  const haystack = normalizeSearchText(
+    `${product.name} ${product.description} ${product.sku} ${catName} ${product.tags.join(" ")}`,
+  );
+  return haystack.includes(q);
+}
 
 const defaultAddons: Addon[] = [
   { id: "pistachio", name: "فستق حلبي إضافي", price: 60 },

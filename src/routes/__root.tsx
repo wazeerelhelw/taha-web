@@ -10,7 +10,7 @@ import {
 } from "@tanstack/react-router";
 import { type ReactNode } from "react";
 import { useRouterState } from "@tanstack/react-router";
-import { StoreProvider } from "../lib/store";
+import { StoreProvider, useStore } from "../lib/store";
 import { Header } from "../components/site/Header";
 import { Footer } from "../components/site/Footer";
 import { Toaster } from "../components/ui/sonner";
@@ -122,6 +122,33 @@ function RootShell({ children }: { children: ReactNode }) {
   );
 }
 
+function StorefrontShell() {
+  const { maintenanceMode, storeName, siteContact } = useStore();
+  if (maintenanceMode) {
+    return (
+      <div dir="rtl" className="flex min-h-screen flex-col items-center justify-center bg-background px-4 text-center">
+        <div className="max-w-md space-y-4 rounded-3xl border border-gold/40 bg-card p-8 shadow-card">
+          <h1 className="text-2xl font-extrabold text-brown-deep">{storeName}</h1>
+          <p className="text-base font-bold text-foreground">المتجر في وضع الصيانة مؤقتاً</p>
+          <p className="text-sm text-muted-foreground">نقوم ببعض التحديثات لتحسين تجربتكم، وسنعود قريباً.</p>
+          {siteContact.phone && (
+            <p className="text-sm font-bold text-gold">
+              للطلبات العاجلة: <a dir="ltr" href={`tel:${siteContact.phone.replace(/\s/g, "")}`} className="underline">{siteContact.phone}</a>
+            </p>
+          )}
+        </div>
+      </div>
+    );
+  }
+  return (
+    <div className="flex min-h-screen flex-col">
+      <Header />
+      <main className="flex-1"><Outlet /></main>
+      <Footer />
+    </div>
+  );
+}
+
 function RootComponent() {
   const { queryClient } = Route.useRouteContext();
   const isAdmin = useRouterState({ select: (s) => s.location.pathname.startsWith("/admin") });
@@ -129,13 +156,7 @@ function RootComponent() {
   return (
     <QueryClientProvider client={queryClient}>
       <StoreProvider>
-        {isAdmin ? <Outlet /> : (
-          <div className="flex min-h-screen flex-col">
-            <Header />
-            <main className="flex-1"><Outlet /></main>
-            <Footer />
-          </div>
-        )}
+        {isAdmin ? <Outlet /> : <StorefrontShell />}
         <Toaster position="top-center" richColors />
       </StoreProvider>
     </QueryClientProvider>

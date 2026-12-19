@@ -1,20 +1,49 @@
 import { createContext, useContext, useEffect, useRef, useState, type Context, type ReactNode } from "react";
-import { isProductVisible, seedOrders, type Branch, type Coupon, type Order, type OrderStatus, type Product } from "./data";
+import { contact as defaultContact, isProductVisible, seedOrders, type Branch, type Coupon, type Order, type OrderStatus, type Product } from "./data";
 import { useCloudShop } from "./cloud-shop";
+import { accountApi } from "./api/account";
+import { getAccessToken } from "./api/client";
+import { mapApiBranch, mapApiOffer, mapApiProduct, storefrontApi } from "./api/storefront";
+import { onWsInvalidate, realtimeWs } from "./api/ws";
 import type { ShopCustomer } from "./shop-records";
 
-export type CartItem = { key: string; productId: string; name: string; image: string; variant: string; unitPrice: number; qty: number };
+export type CartItem = {
+  key: string;
+  productId: string;
+  name: string;
+  image: string;
+  variant: string;
+  unitPrice: number;
+  qty: number;
+  sizeId?: string;
+  weightId?: string;
+  addonIds?: string[];
+};
 export type Customer = { name: string; phone: string; email: string };
 export type Address = { id: string; label: string; area: string; details: string; isDefault: boolean };
 export type AuditEntry = { at: string; by: string; action: string };
 
 type State = { cart: CartItem[]; favorites: string[]; orders: Order[]; products: Product[]; audit: AuditEntry[]; branchId: string; user: Customer | null; addresses: Address[] };
 
+export type SiteContactInfo = typeof defaultContact & {
+  address?: string;
+  mapUrl?: string;
+  workingHours?: string;
+  facebook?: string;
+  instagram?: string;
+  twitter?: string;
+  tiktok?: string;
+};
+
 type Ctx = State & {
+  backendOnline: boolean;
   cloud: ReturnType<typeof useCloudShop>;
   branches: Branch[];
   coupons: Coupon[];
   customers: ShopCustomer[];
+  siteContact: SiteContactInfo;
+  storeName: string;
+  maintenanceMode: boolean;
   visibleProducts: Product[];
   addToCart: (item: Omit<CartItem, "key"> & { key?: string }) => void;
   setQty: (key: string, qty: number) => void;
@@ -42,6 +71,11 @@ const KEY = "abutaha-store-v1";
 
 export function StoreProvider({ children }: { children: ReactNode }) {
   const cloud = useCloudShop();
+  const [backendOnline, setBackendOnline] = useState(false);
+  const [apiCatalog, setApiCatalog] = useState<{ products?: Product[]; branches?: Branch[]; coupons?: Coupon[] }>({});
+  const [siteContact, setSiteContact] = useState<SiteContactInfo>(defaultContact);
+  const [storeName, setStoreName] = useState("أبو طه للحلويات");
+  const [maintenanceMode, setMaintenanceMode] = useState(false);
   const [state, setState] = useState<State>({ cart: [], favorites: [], orders: seedOrders, products: [], audit: [], branchId: "tahrir", user: null, addresses: [] });
   const loaded = useRef(false);
   useEffect(() => {
@@ -53,18 +87,118 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   }, []);
   useEffect(() => { if (loaded.current) localStorage.setItem(KEY, JSON.stringify(state)); }, [state]);
 
+  useEffect(() => {
+    let cancelled = false;
+    realtimeWs.start();
+
+    const loadSiteConfig = async () => {
+      try {
+        const cfg = await storefrontApi.getSiteConfig();
+        if (cancelled) return;
+        if (cfg.storeName) setStoreName(cfg.storeName);
+        setMaintenanceMode(Boolean(cfg.maintenanceMode));
+        if (cfg.contact) {
+          setSiteContact((prev) => ({
+            ...prev,
+            phone: cfg.contact.phone || prev.phone,
+            whatsapp: cfg.contact.whatsapp || prev.whatsapp,
+            email: cfg.contact.email || prev.email,
+            web: cfg.contact.web || prev.web,
+            ...(cfg.contact.address ? { address: cfg.contact.address } : {}),
+            ...(cfg.contact.mapUrl ? { mapUrl: cfg.contact.mapUrl } : {}),
+            ...(cfg.contact.workingHours ? { workingHours: cfg.contact.workingHours } : {}),
+            ...(cfg.contact.facebook ? { facebook: cfg.contact.facebook } : {}),
+            ...(cfg.contact.instagram ? { instagram: cfg.contact.instagram } : {}),
+            ...(cfg.contact.twitter ? { twitter: cfg.contact.twitter } : {}),
+            ...(cfg.contact.tiktok ? { tiktok: cfg.contact.tiktok } : {}),
+          }));
+        }
+      } catch {
+        /* ignore if offline */
+      }
+    };
+
+    const loadCatalog = async () => {
+      try {
+        const [prods, brs, offs] = await Promise.all([
+          storefrontApi.getProducts({ limit: 100 }),
+          storefrontApi.getBranches(),
+          storefrontApi.getOffers(),
+        ]);
+        if (cancelled) return;
+        setBackendOnline(true);
+        setApiCatalog({
+          products: prods.data.map((p) => mapApiProduct(p)),
+          branches: brs.data.map(mapApiBranch),
+          coupons: offs.data.map(mapApiOffer),
+        });
+      } catch {
+        /* stay in offline local mode when backend is unreachable */
+      }
+    };
+
+    void loadSiteConfig();
+    void loadCatalog();
+
+    const unsubCatalog = onWsInvalidate(
+      ["products", "categories", "branches", "offers", "coupons", "inventory"],
+      () => { void loadCatalog(); },
+    );
+    const unsubConfig = onWsInvalidate(
+      ["site-config", "settings", "delivery-zones"],
+      () => { void loadSiteConfig(); },
+    );
+
+    return () => {
+      cancelled = true;
+      unsubCatalog();
+      unsubConfig();
+    };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    const syncFavorites = async () => {
+      if (!getAccessToken("customer")) return;
+      try {
+        const res = await accountApi.listFavorites();
+        if (!active) return;
+        if (Array.isArray(res.data)) {
+          setState((s) => ({ ...s, favorites: res.data }));
+        }
+      } catch {
+        /* ignore */
+      }
+    };
+    void syncFavorites();
+    const onReady = () => void syncFavorites();
+    window.addEventListener("abutaha-customer-ready", onReady);
+    return () => {
+      active = false;
+      window.removeEventListener("abutaha-customer-ready", onReady);
+    };
+  }, []);
+
   const log = (s: State, action: string): AuditEntry[] => [{ at: new Date().toISOString(), by: "مدير النظام", action }, ...s.audit].slice(0, 200);
+
+  const effectiveProducts = apiCatalog.products ?? ((cloud.records?.products.filter((r) => !r.archived) ?? []) as Product[]);
+  const effectiveBranches = apiCatalog.branches ?? ((cloud.records?.branches.filter((r) => !r.archived) ?? []) as Branch[]);
+  const effectiveCoupons = apiCatalog.coupons ?? ((cloud.records?.coupons.filter((r) => !r.archived) ?? []) as Coupon[]);
 
   const ctx: Ctx = {
     ...state,
+    backendOnline,
     cloud,
-    products: (cloud.records?.products.filter((r) => !r.archived) ?? []) as Product[],
-    branches: (cloud.records?.branches.filter((r) => !r.archived) ?? []) as Branch[],
-    coupons: (cloud.records?.coupons.filter((r) => !r.archived) ?? []) as Coupon[],
+    siteContact,
+    storeName,
+    maintenanceMode,
+    products: effectiveProducts,
+    branches: effectiveBranches,
+    coupons: effectiveCoupons,
     customers: (cloud.records?.customers.filter((r) => !r.archived) ?? []) as ShopCustomer[],
     orders: (cloud.records.orders.filter((r) => !r.archived)) as Order[],
     audit: cloud.isAdmin ? cloud.audit.map((a) => ({ at: a.created_at, by: "مدير النظام", action: `${a.action} — ${a.entity} #${a.record_id}` })) : state.audit,
-    visibleProducts: ((cloud.records?.products.filter((r) => !r.archived) ?? []) as Product[]).filter(isProductVisible),
+    visibleProducts: effectiveProducts.filter(isProductVisible),
     cartCount: state.cart.reduce((a, c) => a + c.qty, 0),
     addToCart: (item) => setState((s) => {
       const key = item.key ?? `${item.productId}|${item.variant}`;
@@ -75,7 +209,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     setQty: (key, qty) => setState((s) => ({ ...s, cart: s.cart.map((c) => (c.key === key ? { ...c, qty: Math.max(1, Math.min(99, qty)) } : c)) })),
     removeFromCart: (key) => setState((s) => ({ ...s, cart: s.cart.filter((c) => c.key !== key) })),
     clearCart: () => setState((s) => ({ ...s, cart: [] })),
-    toggleFavorite: (id) => setState((s) => ({ ...s, favorites: s.favorites.includes(id) ? s.favorites.filter((f) => f !== id) : [...s.favorites, id] })),
+    toggleFavorite: (id) => {
+      const removing = state.favorites.includes(id);
+      setState((s) => ({ ...s, favorites: removing ? s.favorites.filter((f) => f !== id) : [...s.favorites, id] }));
+      if (getAccessToken("customer")) {
+        void (removing ? accountApi.removeFavorite(id) : accountApi.addFavorite(id)).catch(() => {});
+      }
+    },
     placeOrder: (o) => {
       const maxId = Math.max(12584, ...cloud.records.orders.map((x) => Number((x as Order).id)).filter(Number.isFinite));
       const now = new Date().toISOString();

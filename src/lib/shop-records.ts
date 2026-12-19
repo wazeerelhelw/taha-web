@@ -26,8 +26,8 @@ const productSeo = z.object({
 export const recordSchemas = {
   products: z.object({
     id: text, name: text,
-    category: z.enum(["eastern", "kunafa", "basbousa", "gateau", "western", "biscuits", "offers"]),
-    group: z.enum(["eastern", "western"]),
+    category: text,
+    group: text,
     unit: text, price: number.positive(), image, gallery: z.array(image).min(1),
     description: text, rating: number.max(5), reviews: number.int(),
     tags: z.array(z.string().trim().min(1).max(40)),

@@ -4,7 +4,6 @@ import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { branchFeatures, FeaturesStrip, PageBanner } from "@/components/site/Shared";
 import { ContactCard } from "@/components/site/ContactCard";
-import { contact } from "@/lib/data";
 import { img } from "@/lib/images";
 import { useStore } from "@/lib/store";
 
@@ -22,11 +21,12 @@ export const Route = createFileRoute("/branches")({
 
 function BranchesPage() {
   const [city, setCity] = useState<"cairo" | "giza">("cairo");
-  const { branchId, setBranchId, branches } = useStore();
+  const { branchId, setBranchId, branches, siteContact: contact } = useStore();
   const list = branches.filter((b) => b.city === city);
   const [sel, setSel] = useState(list[0]?.id ?? "");
   const focus = branches.find((b) => b.id === sel) ?? list[0] ?? branches[0];
   if (!focus) return <p className="container-site py-20 text-center">لا توجد فروع حالياً</p>;
+  const activeBranchId = focus.id;
   const d = 0.06;
   const bbox = `${focus.lng - d},${focus.lat - d},${focus.lng + d},${focus.lat + d}`;
   return (
@@ -46,7 +46,7 @@ function BranchesPage() {
         <div className="grid gap-6 lg:grid-cols-[1.4fr_1fr]">
           <div className="min-w-0 space-y-4">
             {list.map((b) => (
-              <article key={b.id} onClick={() => setSel(b.id)} className={`flex min-w-0 cursor-pointer flex-col gap-4 rounded-2xl border bg-card p-4 shadow-card sm:flex-row ${sel === b.id ? "border-gold ring-2 ring-gold/30" : "border-border"}`}>
+              <article key={b.id} onClick={() => setSel(b.id)} className={`flex min-w-0 cursor-pointer flex-col gap-4 rounded-2xl border bg-card p-4 shadow-card sm:flex-row ${activeBranchId === b.id ? "border-gold ring-2 ring-gold/30" : "border-border"}`}>
                 <img src={b.image} alt={b.name} className="h-40 w-full rounded-xl object-cover sm:w-56" loading="lazy" />
                 <div className="flex-1 space-y-2 text-sm">
                   <h2 className="flex items-center gap-2 text-xl font-extrabold"><MapPin className="h-5 w-5 text-gold" />{b.name}</h2>
