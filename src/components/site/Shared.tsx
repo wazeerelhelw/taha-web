@@ -1,7 +1,7 @@
 import { Link } from "@tanstack/react-router";
 import { ChevronLeft, ChevronRight, Gift, Headphones, MapPin, ShieldCheck, Truck, Minus, Plus, type LucideIcon } from "lucide-react";
 import { useRef, type ReactNode } from "react";
-import { categories } from "@/lib/data";
+import { useStore } from "@/lib/store";
 import { cn } from "@/lib/utils";
 
 export function SectionTitle({ children, className }: { children: ReactNode; className?: string }) {
@@ -34,6 +34,7 @@ export function PageBanner({ image, title, subtitle, icon }: { image: string; ti
 }
 
 export function CategoryStrip({ active, onSelect, className }: { active?: string | undefined; onSelect?: (id: string) => void; className?: string }) {
+  const { categories } = useStore();
   const ref = useRef<HTMLDivElement>(null);
   const scroll = (d: number) => ref.current?.scrollBy({ left: d * 200, behavior: "smooth" });
   return (

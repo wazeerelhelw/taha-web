@@ -100,7 +100,8 @@ export type ApiHeroSlide = {
   subLine1: string;
   subLine2: string;
   label: string;
-  cta: string;
+  cta?: string;
+  ctaText?: string;
   linkKind: "products" | "offers" | "branches" | "product";
   linkProductId?: string | null;
 };
@@ -260,7 +261,7 @@ export function mapApiHeroSlide(s: ApiHeroSlide): HeroSlide {
     title: [s.titleLine1, s.titleLine2],
     sub: [s.subLine1, s.subLine2],
     label: s.label,
-    cta: s.cta,
+    cta: s.ctaText || s.cta || "تسوق الآن",
     link:
       s.linkKind === "product" && s.linkProductId
         ? { kind: "product", id: s.linkProductId }

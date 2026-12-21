@@ -135,10 +135,11 @@ function Reports() {
     toast.success("تم تصدير التقرير");
   };
 
-  const displaySales = totalSalesMinor !== null ? `${fmt(fromMinor(totalSalesMinor))} ج.م` : "964,500 ج.م";
-  const displayOrders = rangeOrdersCount !== null ? fmt(rangeOrdersCount) : fmt(2840);
-  const displayNetSales = netSalesMinor !== null ? `${fmt(fromMinor(netSalesMinor))} ج.م` : "346,200 ج.م";
-  const displayCustomers = activeCustomers !== null ? fmt(activeCustomers) : "1,962";
+  const isStaff = Boolean(getAccessToken("staff"));
+  const displaySales = totalSalesMinor !== null ? `${fmt(fromMinor(totalSalesMinor))} ج.م` : isStaff ? "0 ج.م" : "964,500 ج.م";
+  const displayOrders = rangeOrdersCount !== null ? fmt(rangeOrdersCount) : isStaff ? "0" : fmt(2840);
+  const displayNetSales = netSalesMinor !== null ? `${fmt(fromMinor(netSalesMinor))} ج.م` : isStaff ? "0 ج.م" : "346,200 ج.م";
+  const displayCustomers = activeCustomers !== null ? fmt(activeCustomers) : isStaff ? "0" : "1,962";
 
   return (
     <>

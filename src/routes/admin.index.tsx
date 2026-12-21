@@ -108,7 +108,9 @@ export function Dashboard() {
       ? fmt(rangeStats["activeCustomers"])
       : typeof todayStats?.["activeCustomers"] === "number"
         ? fmt(todayStats["activeCustomers"])
-        : "1,248";
+        : getAccessToken("staff")
+          ? "0"
+          : "1,248";
 
   const pie = (["done", "preparing", "delivering", "new", "cancelled", "pending", "confirmed"] as OrderStatus[])
     .map((s) => ({

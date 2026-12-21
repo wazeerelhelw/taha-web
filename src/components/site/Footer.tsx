@@ -3,7 +3,7 @@ import { img } from "@/lib/images";
 import { useStore } from "@/lib/store";
 
 export function Footer() {
-  const { siteContact: contact } = useStore();
+  const { siteContact: contact, storeName } = useStore();
   return (
     <footer className="mt-8 rounded-t-[48px] border-t-4 border-gold bg-brown-grad text-brown-foreground">
       <div className="container-site flex flex-col items-center gap-6 py-6 md:flex-row md:justify-between">
@@ -38,7 +38,7 @@ export function Footer() {
           </div>
         </div>
       </div>
-      <p className="pb-4 text-center text-xs opacity-70">© 2026 أبو طه للحلويات — تطوير Mr. Hafez Rahim</p>
+      <p className="pb-4 text-center text-xs opacity-70">© 2026 {storeName} — تطوير Mr. Hafez Rahim</p>
     </footer>
   );
 }

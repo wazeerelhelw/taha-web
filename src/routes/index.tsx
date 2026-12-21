@@ -21,7 +21,7 @@ export const Route = createFileRoute("/")({
 });
 
 function Index() {
-  const { visibleProducts: products, coupons } = useStore();
+  const { visibleProducts: products, coupons, backendOnline } = useStore();
   const best = products.filter((p) => p.group === "eastern").slice(0, 4);
   const promo = coupons[0];
   return (
@@ -34,20 +34,22 @@ function Index() {
           {best.map((p) => <ProductCard key={p.id} p={p} />)}
         </div>
       </section>
-      <section className="container-site mt-6">
-        <div className="relative overflow-hidden rounded-3xl border border-gold/40 bg-brown-deep">
-          <img src={img.giftBox} alt="" className="absolute inset-y-0 left-0 h-full w-1/2 object-cover opacity-90" />
-          <div className="absolute inset-0 bg-hero-fade" />
-          <div className="relative p-8 md:p-10">
-            <span className="rounded-full bg-gold-grad px-3 py-1 text-sm font-bold text-brown-deep">عروض الموسم</span>
-            <h2 className="mt-3 text-3xl font-extrabold text-gold-light">{promo?.title || "خصم 100 ج.م على طلبك"}</h2>
-            <p className="mt-1 text-brown-foreground">
-              {promo ? `استخدم الكود ${promo.code} — ${promo.description}` : "استخدم الكود TAHA100 للطلبات فوق 1000 ج.م"}
-            </p>
-            <Button asChild variant="gold" className="mt-5 h-11 px-8"><Link to="/offers">شاهد العروض</Link></Button>
+      {(!backendOnline || promo) && (
+        <section className="container-site mt-6">
+          <div className="relative overflow-hidden rounded-3xl border border-gold/40 bg-brown-deep">
+            <img src={promo?.image || img.giftBox} alt="" className="absolute inset-y-0 left-0 h-full w-1/2 object-cover opacity-90" />
+            <div className="absolute inset-0 bg-hero-fade" />
+            <div className="relative p-8 md:p-10">
+              <span className="rounded-full bg-gold-grad px-3 py-1 text-sm font-bold text-brown-deep">عروض الموسم</span>
+              <h2 className="mt-3 text-3xl font-extrabold text-gold-light">{promo?.title || "خصم 100 ج.م على طلبك"}</h2>
+              <p className="mt-1 text-brown-foreground">
+                {promo ? `استخدم الكود ${promo.code} — ${promo.description}` : "استخدم الكود TAHA100 للطلبات فوق 1000 ج.م"}
+              </p>
+              <Button asChild variant="gold" className="mt-5 h-11 px-8"><Link to="/offers">شاهد العروض</Link></Button>
+            </div>
           </div>
-        </div>
-      </section>
+        </section>
+      )}
       <FeaturesStrip className="py-6" />
     </>
   );

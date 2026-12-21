@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import { CategoryStrip, FeaturesStrip, PageBanner } from "@/components/site/Shared";
 import { ProductCard } from "@/components/site/ProductCard";
 import { Slider } from "@/components/ui/slider";
-import { categories, matchesProductSearch } from "@/lib/data";
+import { matchesProductSearch } from "@/lib/data";
 import { img } from "@/lib/images";
 import { useStore } from "@/lib/store";
 
@@ -32,7 +32,7 @@ const MAX = 1000;
 function ProductsPage() {
   const { q, cat } = Route.useSearch();
   const navigate = useNavigate({ from: "/products" });
-  const { visibleProducts: products } = useStore();
+  const { visibleProducts: products, categories } = useStore();
   const [price, setPrice] = useState<[number, number]>([0, MAX]);
   const [tags, setTags] = useState<string[]>([]);
   const [sizes, setSizes] = useState<string[]>([]);

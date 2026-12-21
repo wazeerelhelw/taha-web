@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { CreateRecord, RecordActions, RecordArchive } from "@/components/admin/RecordControls";
 import { ExcelActions } from "@/components/admin/ExcelActions";
 import { inputCls, PageHead, StockBadge, tableCls } from "@/components/admin/ui";
-import { categories } from "@/lib/data";
+import { useCatalogTaxonomies } from "@/lib/catalog-taxonomies";
 import { useStore } from "@/lib/store";
 import { adminApi } from "@/lib/api/admin";
 import { ApiProblemError, getAccessToken, isNetworkError } from "@/lib/api/client";
@@ -35,6 +35,7 @@ type InventoryMovement = {
 
 function Inventory() {
   const { products, updateProduct, audit } = useStore();
+  const { categoryOptions } = useCatalogTaxonomies();
   const [tab, setTab] = useState<"stock" | "alerts" | "moves">("stock");
   const [q, setQ] = useState("");
   const [category, setCategory] = useState("all");
@@ -160,7 +161,7 @@ function Inventory() {
           </div>
           <select aria-label="القسم" value={category} onChange={(e) => setCategory(e.target.value)} className={`${inputCls} rounded-xl`}>
             <option value="all">كل الأقسام</option>
-            {categories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+            {categoryOptions.map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}
           </select>
           <select aria-label="حالة المخزون" value={status} onChange={(e) => setStatus(e.target.value)} className={`${inputCls} rounded-xl`}>
             <option value="all">كل الحالات</option>

@@ -1,9 +1,9 @@
 import { createContext, useContext, useEffect, useRef, useState, type Context, type ReactNode } from "react";
-import { contact as defaultContact, isProductVisible, seedOrders, type Branch, type Coupon, type Order, type OrderStatus, type Product } from "./data";
+import { categories as defaultCategories, contact as defaultContact, isProductVisible, seedOrders, type Branch, type Coupon, type Order, type OrderStatus, type Product } from "./data";
 import { useCloudShop } from "./cloud-shop";
 import { accountApi } from "./api/account";
 import { getAccessToken } from "./api/client";
-import { mapApiBranch, mapApiOffer, mapApiProduct, storefrontApi } from "./api/storefront";
+import { mapApiBranch, mapApiOffer, mapApiProduct, storefrontApi, type ApiSiteConfig } from "./api/storefront";
 import { onWsInvalidate, realtimeWs } from "./api/ws";
 import type { ShopCustomer } from "./shop-records";
 
@@ -35,13 +35,17 @@ export type SiteContactInfo = typeof defaultContact & {
   tiktok?: string;
 };
 
+export type StoreCategory = { id: string; name: string; image: string };
+
 type Ctx = State & {
   backendOnline: boolean;
   cloud: ReturnType<typeof useCloudShop>;
+  categories: StoreCategory[];
   branches: Branch[];
   coupons: Coupon[];
   customers: ShopCustomer[];
   siteContact: SiteContactInfo;
+  siteSeo: ApiSiteConfig["seo"] | null;
   storeName: string;
   maintenanceMode: boolean;
   visibleProducts: Product[];
@@ -72,8 +76,9 @@ const KEY = "abutaha-store-v1";
 export function StoreProvider({ children }: { children: ReactNode }) {
   const cloud = useCloudShop();
   const [backendOnline, setBackendOnline] = useState(false);
-  const [apiCatalog, setApiCatalog] = useState<{ products?: Product[]; branches?: Branch[]; coupons?: Coupon[] }>({});
+  const [apiCatalog, setApiCatalog] = useState<{ categories?: StoreCategory[]; products?: Product[]; branches?: Branch[]; coupons?: Coupon[] }>({});
   const [siteContact, setSiteContact] = useState<SiteContactInfo>(defaultContact);
+  const [siteSeo, setSiteSeo] = useState<ApiSiteConfig["seo"] | null>(null);
   const [storeName, setStoreName] = useState("أبو طه للحلويات");
   const [maintenanceMode, setMaintenanceMode] = useState(false);
   const [state, setState] = useState<State>({ cart: [], favorites: [], orders: seedOrders, products: [], audit: [], branchId: "tahrir", user: null, addresses: [] });
@@ -97,6 +102,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         if (cancelled) return;
         if (cfg.storeName) setStoreName(cfg.storeName);
         setMaintenanceMode(Boolean(cfg.maintenanceMode));
+        if (cfg.seo) setSiteSeo(cfg.seo);
         if (cfg.contact) {
           setSiteContact((prev) => ({
             ...prev,
@@ -120,14 +126,27 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
     const loadCatalog = async () => {
       try {
-        const [prods, brs, offs] = await Promise.all([
+        const [prods, brs, offs, cats] = await Promise.all([
           storefrontApi.getProducts({ limit: 100 }),
           storefrontApi.getBranches(),
           storefrontApi.getOffers(),
+          storefrontApi.getCategories().catch(() => null),
         ]);
         if (cancelled) return;
         setBackendOnline(true);
+        const mappedCats: StoreCategory[] | undefined =
+          cats?.data?.length
+            ? cats.data.map((c) => {
+                const fallback = defaultCategories.find((dc) => dc.id === c.slug || dc.id === c.id);
+                return {
+                  id: c.slug || c.id,
+                  name: c.name,
+                  image: c.imageUrl || fallback?.image || defaultCategories[0]!.image,
+                };
+              })
+            : undefined;
         setApiCatalog({
+          ...(mappedCats ? { categories: mappedCats } : {}),
           products: prods.data.map((p) => mapApiProduct(p)),
           branches: brs.data.map(mapApiBranch),
           coupons: offs.data.map(mapApiOffer),
@@ -190,9 +209,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     backendOnline,
     cloud,
     siteContact,
+    siteSeo,
     storeName,
     maintenanceMode,
     products: effectiveProducts,
+    categories: apiCatalog.categories ?? defaultCategories,
     branches: effectiveBranches,
     coupons: effectiveCoupons,
     customers: (cloud.records?.customers.filter((r) => !r.archived) ?? []) as ShopCustomer[],

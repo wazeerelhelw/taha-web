@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { ProductCard } from "@/components/site/ProductCard";
 import { Price, QtyStepper } from "@/components/site/Shared";
 import { mapApiProduct, storefrontApi } from "@/lib/api/storefront";
-import { categories, getProduct, type Product } from "@/lib/data";
+import { getProduct, type Product } from "@/lib/data";
 import { useStore } from "@/lib/store";
 
 export const Route = createFileRoute("/products/$id")({
@@ -43,7 +43,7 @@ function ProductPage() {
 
 function VisibleProductPage() {
   const { id } = Route.useParams();
-  const { visibleProducts: products, addToCart, favorites, toggleFavorite } = useStore();
+  const { visibleProducts: products, categories, addToCart, favorites, toggleFavorite } = useStore();
   const navigate = useNavigate();
   const summary = products.find((x) => x.id === id || x.slug === id)!;
   const [detail, setDetail] = useState<Product | null>(null);

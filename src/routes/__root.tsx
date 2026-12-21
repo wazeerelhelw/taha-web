@@ -8,7 +8,7 @@ import {
   Scripts,
   type ErrorComponentProps,
 } from "@tanstack/react-router";
-import { type ReactNode } from "react";
+import { useEffect, type ReactNode } from "react";
 import { useRouterState } from "@tanstack/react-router";
 import { StoreProvider, useStore } from "../lib/store";
 import { Header } from "../components/site/Header";
@@ -123,7 +123,28 @@ function RootShell({ children }: { children: ReactNode }) {
 }
 
 function StorefrontShell() {
-  const { maintenanceMode, storeName, siteContact } = useStore();
+  const { maintenanceMode, storeName, siteContact, siteSeo } = useStore();
+
+  useEffect(() => {
+    if (!siteSeo) return;
+    if (siteSeo.metaTitle && document.title.includes("أبو طه")) {
+      document.title = siteSeo.metaTitle;
+    }
+    const setMeta = (name: string, content: string) => {
+      if (!content) return;
+      let el = document.querySelector(`meta[name="${name}"]`);
+      if (!el) {
+        el = document.createElement("meta");
+        el.setAttribute("name", name);
+        document.head.appendChild(el);
+      }
+      el.setAttribute("content", content);
+    };
+    setMeta("description", siteSeo.metaDescription);
+    setMeta("keywords", siteSeo.keywords);
+    setMeta("robots", siteSeo.robots);
+  }, [siteSeo]);
+
   if (maintenanceMode) {
     return (
       <div dir="rtl" className="flex min-h-screen flex-col items-center justify-center bg-background px-4 text-center">
