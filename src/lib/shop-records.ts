@@ -7,6 +7,7 @@ export type RecordKind = "products" | "branches" | "coupons" | "customers" | "or
 export type ShopRecord = Product | Branch | Coupon | ShopCustomer | Order;
 export type StoredRecord = ShopRecord & { archived: boolean };
 const text = z.string().trim().min(1, "أكمل الحقول المطلوبة").max(200);
+const longText = z.string().trim().min(1, "أكمل الحقول المطلوبة").max(2000);
 const number = z.coerce.number().finite().nonnegative("القيمة لا يمكن أن تكون سالبة");
 const image = z.string().trim().refine((v) => /^(https?:\/\/|\/)/.test(v), "رابط الصورة غير صحيح").default(img.mixed);
 const item = z.object({ productId: text, name: text, image, variant: text, unitPrice: number, qty: number.int().min(1).max(99) });
@@ -29,7 +30,7 @@ export const recordSchemas = {
     category: text,
     group: text,
     unit: text, price: number.positive(), image, gallery: z.array(image).min(1),
-    description: text, rating: number.max(5), reviews: number.int(),
+    description: longText, rating: number.max(5), reviews: number.int(),
     tags: z.array(z.string().trim().min(1).max(40)),
     stock: number.int(), minStock: number.int(), sku: text,
     sizes: z.array(productSize).optional(),

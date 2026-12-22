@@ -65,6 +65,8 @@ export function ProductCard({ p, withQty = false }: { p: Product; withQty?: bool
       variant: p.unit,
       unitPrice: p.price,
       qty,
+      ...(p.sizes?.[0]?.id ? { sizeId: p.sizes[0].id } : {}),
+      ...(p.weightOptions?.[0]?.id ? { weightId: p.weightOptions[0].id } : {}),
     });
     toast.success(`تمت إضافة ${p.name} إلى السلة`);
     setQty(1);

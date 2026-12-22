@@ -4,7 +4,8 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Price, QtyStepper } from "@/components/site/Shared";
-import { ApiProblemError, fromMinor, isNetworkError } from "@/lib/api/client";
+import { accountApi, type CustomerAddress } from "@/lib/api/account";
+import { ApiProblemError, fromMinor, getAccessToken, isNetworkError } from "@/lib/api/client";
 import { storefrontApi, type ApiDeliveryZone, type ApiSiteConfig, type CartQuoteResponse } from "@/lib/api/storefront";
 import { applyCoupon, DELIVERY_FEE, paymentLabels, statusLabels, type Order, type OrderStatus } from "@/lib/data";
 import { useStore } from "@/lib/store";
@@ -28,7 +29,7 @@ const steps = ["السلة", "بيانات الطلب", "الدفع", "تأكي�
 const field = "h-11 w-full rounded-xl border border-border bg-card px-4 text-sm outline-none focus:ring-2 focus:ring-ring aria-[invalid=true]:border-destructive";
 
 function CartPage() {
-  const { cart, setQty, removeFromCart, placeOrder, branches, coupons } = useStore();
+  const { cart, setQty, removeFromCart, clearCart, placeOrder, branches, coupons, user } = useStore();
   const [step, setStep] = useState(0);
   const [code, setCode] = useState("");
   const [coupon, setCoupon] = useState<{ code: string; discount: number } | null>(null);
@@ -37,13 +38,49 @@ function CartPage() {
   const [errors, setErrors] = useState<Partial<Record<"name" | "phone" | "email" | "governorate" | "area" | "address", string>>>({});
   const [submitting, setSubmitting] = useState(false);
   const [order, setOrder] = useState<Order | null>(null);
+  const [trackingToken, setTrackingToken] = useState<string | null>(null);
   const [siteConfig, setSiteConfig] = useState<ApiSiteConfig | null>(null);
   const [zones, setZones] = useState<ApiDeliveryZone[]>([]);
+  const [customerName, setCustomerName] = useState(user?.name ?? "");
+  const [customerPhone, setCustomerPhone] = useState(user?.phone ?? "");
+  const [customerEmail, setCustomerEmail] = useState(user?.email ?? "");
+  const [addresses, setAddresses] = useState<CustomerAddress[]>([]);
+  const [selectedAddressId, setSelectedAddressId] = useState("");
   const [gov, setGov] = useState("");
   const [area, setArea] = useState("");
+  const [addressText, setAddressText] = useState("");
   const [slot, setSlot] = useState<"asap" | "12-15" | "15-18" | "18-21">("asap");
   const [quote, setQuote] = useState<CartQuoteResponse | null>(null);
   const idempotencyKeyRef = useRef<string>(crypto.randomUUID());
+
+  useEffect(() => {
+    if (!user) return;
+    setCustomerName((prev) => prev || user.name || "");
+    setCustomerPhone((prev) => prev || user.phone || "");
+    setCustomerEmail((prev) => prev || user.email || "");
+  }, [user]);
+
+  useEffect(() => {
+    if (!getAccessToken("customer")) return;
+    let cancelled = false;
+    accountApi
+      .listAddresses()
+      .then(({ data: list }) => {
+        if (cancelled) return;
+        setAddresses(list);
+        const def = list.find((a) => a.isDefault) ?? list[0];
+        if (def) {
+          setSelectedAddressId((prev) => prev || def.id);
+          setGov((prev) => prev || def.city || "");
+          setArea((prev) => prev || def.district || "");
+          setAddressText((prev) => prev || def.details || "");
+        }
+      })
+      .catch(() => {
+        /* ignore if unauthenticated or offline */
+      });
+    return () => { cancelled = true; };
+  }, [user?.phone]);
 
   useEffect(() => {
     idempotencyKeyRef.current = crypto.randomUUID();
@@ -92,7 +129,13 @@ function CartPage() {
       .then((q) => {
         if (!cancelled) {
           setQuote(q);
-          if (q.coupon && !q.coupon.applied && q.coupon.error) setCouponErr(q.coupon.error);
+          if (q.coupon) {
+            if (!q.coupon.applied) {
+              setCouponErr(q.coupon.error || "كود الخصم غير صالح");
+            } else {
+              setCouponErr("");
+            }
+          }
         }
       })
       .catch(() => { /* fallback to local calc */ });
@@ -106,13 +149,27 @@ function CartPage() {
   const total = quote ? fromMinor(quote.totals.totalMinor) : subtotal + delivery - disc;
 
   const tryCoupon = () => {
-    const r = applyCoupon(code, subtotal, coupons);
+    const trimmed = code.trim();
+    if (!trimmed) {
+      setCoupon(null);
+      setCouponErr("يرجى إدخال كود الخصم");
+      return;
+    }
+    if (cart.length && cart.every((c) => uuidRegex.test(c.productId))) {
+      setCouponErr("");
+      setCoupon({ code: trimmed.toUpperCase(), discount: 0 });
+      return;
+    }
+    const r = applyCoupon(trimmed, subtotal, coupons);
     if (r.ok) { setCoupon({ code: r.coupon.code, discount: r.discount }); setCouponErr(""); } else { setCoupon(null); setCouponErr(r.error); }
   };
 
+  const ordersBlocked = siteConfig?.acceptOrders === false;
+  const quoteBlocked = quote ? !quote.canCheckout : false;
+
   const submit = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    if (submitting) return;
+    if (submitting || ordersBlocked || quoteBlocked) return;
     const f = new FormData(e.currentTarget);
     const v = (k: string) => String(f.get(k) ?? "").trim();
     const errs: Partial<Record<"name" | "phone" | "email" | "governorate" | "area" | "address", string>> = {};
@@ -179,7 +236,9 @@ function CartPage() {
             createdAt: created.createdAt,
             history: [{ status: "new", at: created.createdAt, by: "العميل" }],
           };
+          setTrackingToken(created.trackingToken ?? null);
           setOrder(mappedOrder);
+          clearCart();
           setStep(3);
           setSubmitting(false);
           window.scrollTo({ top: 0 });
@@ -288,7 +347,7 @@ function CartPage() {
             <footer className="border-t border-dashed border-border px-5 py-4 text-center text-xs text-muted-foreground">صُنع بكل حب، ليصل إليك بأجود مذاق — أبو طه للحلويات</footer>
           </article>
           <div className="mt-5 flex flex-col gap-3 sm:flex-row">
-            <Button asChild variant="brown" className="h-12 flex-1"><Link to="/orders/$id" params={{ id: order.id }}>تتبع الطلب</Link></Button>
+            <Button asChild variant="brown" className="h-12 flex-1"><Link to="/orders/$id" params={{ id: trackingToken || order.id }}>تتبع الطلب</Link></Button>
             <Button asChild variant="cream" className="h-12 flex-1"><Link to="/products" search={{ q: undefined, cat: undefined }}>متابعة التسوق</Link></Button>
           </div>
         </div>
@@ -328,18 +387,62 @@ function CartPage() {
                   </li>
                 ))}
               </ul>
-              <Button variant="brown" className="mt-4 h-12 w-full text-base" onClick={() => setStep(1)}>متابعة إلى بيانات الطلب</Button>
+              {ordersBlocked && (
+                <p role="alert" className="mt-4 rounded-xl border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm font-bold text-destructive">
+                  المتجر لا يستقبل طلبات جديدة حالياً. يرجى المحاولة لاحقاً.
+                </p>
+              )}
+              {quote && quote.problems.length > 0 && (
+                <ul role="alert" className="mt-4 space-y-1 rounded-xl border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm text-destructive">
+                  {quote.problems.map((prob, idx) => <li key={idx}>⚠ {prob.messageAr}</li>)}
+                </ul>
+              )}
+              <Button variant="brown" disabled={ordersBlocked || quoteBlocked} className="mt-4 h-12 w-full text-base" onClick={() => setStep(1)}>متابعة إلى بيانات الطلب</Button>
             </div>
           ) : (
             <form onSubmit={submit} noValidate className="space-y-5">
+              {ordersBlocked && (
+                <p role="alert" className="rounded-xl border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm font-bold text-destructive">
+                  المتجر لا يستقبل طلبات جديدة حالياً.
+                </p>
+              )}
+              {quote && quote.problems.length > 0 && (
+                <ul role="alert" className="space-y-1 rounded-xl border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm text-destructive">
+                  {quote.problems.map((prob, idx) => <li key={idx}>⚠ {prob.messageAr}</li>)}
+                </ul>
+              )}
               <Card icon={<User />} title="بيانات العميل">
                 <div className="grid gap-4 sm:grid-cols-2">
-                  <F label="الاسم بالكامل" err={errors.name}><input name="name" placeholder="أدخل اسمك بالكامل" aria-invalid={!!errors.name} className={field} /></F>
-                  <F label="رقم الهاتف" err={errors.phone}><input name="phone" type="tel" dir="ltr" placeholder="+20 100 000 0000" aria-invalid={!!errors.phone} className={`${field} text-right`} /></F>
-                  <F label="البريد الإلكتروني (اختياري)" err={errors.email} full><input name="email" type="email" dir="ltr" placeholder="example@email.com" aria-invalid={!!errors.email} className={`${field} text-right`} /></F>
+                  <F label="الاسم بالكامل" err={errors.name}><input name="name" value={customerName} onChange={(e) => setCustomerName(e.target.value)} placeholder="أدخل اسمك بالكامل" aria-invalid={!!errors.name} className={field} /></F>
+                  <F label="رقم الهاتف" err={errors.phone}><input name="phone" type="tel" dir="ltr" value={customerPhone} onChange={(e) => setCustomerPhone(e.target.value)} placeholder="+20 100 000 0000" aria-invalid={!!errors.phone} className={`${field} text-right`} /></F>
+                  <F label="البريد الإلكتروني (اختياري)" err={errors.email} full><input name="email" type="email" dir="ltr" value={customerEmail} onChange={(e) => setCustomerEmail(e.target.value)} placeholder="example@email.com" aria-invalid={!!errors.email} className={`${field} text-right`} /></F>
                 </div>
               </Card>
               <Card icon={<MapPin />} title="بيانات التوصيل">
+                {addresses.length > 0 && (
+                  <div className="mb-4">
+                    <F label="اختر من عناوينك المحفوظة">
+                      <select
+                        className={field}
+                        value={selectedAddressId}
+                        onChange={(e) => {
+                          const addr = addresses.find((a) => a.id === e.target.value);
+                          setSelectedAddressId(e.target.value);
+                          if (addr) {
+                            setGov(addr.city || "");
+                            setArea(addr.district || "");
+                            setAddressText(addr.details || "");
+                          }
+                        }}
+                      >
+                        <option value="">إدخال عنوان جديد...</option>
+                        {addresses.map((a) => (
+                          <option key={a.id} value={a.id}>{a.label} — {a.city}، {a.district} ({a.details})</option>
+                        ))}
+                      </select>
+                    </F>
+                  </div>
+                )}
                 <div className="grid gap-4 sm:grid-cols-2">
                   <F label="المحافظة" err={errors.governorate}>
                     <select
@@ -370,7 +473,7 @@ function CartPage() {
                       ).map((a) => <option key={a} value={a}>{a}</option>)}
                     </select>
                   </F>
-                  <F label="العنوان بالتفصيل" err={errors.address} full><input name="address" placeholder="الشارع، رقم المبنى، الدور، الشقة" aria-invalid={!!errors.address} className={field} /></F>
+                  <F label="العنوان بالتفصيل" err={errors.address} full><input name="address" value={addressText} onChange={(e) => setAddressText(e.target.value)} placeholder="الشارع، رقم المبنى، الدور، الشقة" aria-invalid={!!errors.address} className={field} /></F>
                   <F label="الفرع"><select name="branch" className={field}>{branches.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}</select></F>
                   <F label="موعد التوصيل">
                     <select name="slot" value={slot} onChange={(e) => setSlot(e.target.value as typeof slot)} className={field}>
@@ -398,7 +501,7 @@ function CartPage() {
                 </div>
                 {payment !== "cod" && <p className="mt-3 text-xs text-muted-foreground">سيتم تحويلك لبوابة الدفع الآمنة — لا نقوم بتخزين بيانات البطاقة.</p>}
               </Card>
-              <Button type="submit" variant="brown" disabled={submitting} className="h-14 w-full text-lg"><Lock /> {submitting ? "جاري تأكيد الطلب..." : "تأكيد الطلب"}</Button>
+              <Button type="submit" variant="brown" disabled={submitting || ordersBlocked || quoteBlocked} className="h-14 w-full text-lg"><Lock /> {submitting ? "جاري تأكيد الطلب..." : "تأكيد الطلب"}</Button>
               <button type="button" onClick={() => setStep(0)} className="w-full text-sm text-muted-foreground underline">العودة إلى السلة</button>
             </form>
           )}

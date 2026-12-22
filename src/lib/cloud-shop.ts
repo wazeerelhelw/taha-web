@@ -275,21 +275,39 @@ export function useCloudShop() {
           if (change.kind === "products") {
             const p = valid as Product;
             const sizesPayload = p.sizes?.map((s, idx) => ({
-              code: s.id || `size-${idx + 1}`,
-              name: s.name,
-              note: s.note || null,
+              code: s.id && s.id.length <= 20 ? s.id : `sz-${idx + 1}`,
+              name: s.name.slice(0, 60),
+              note: s.note ? s.note.slice(0, 120) : null,
               priceMinor: toMinor(s.price),
             }));
             const weightsPayload = p.weights?.map((w) => ({
-              label: w,
+              label: w.slice(0, 30),
               multiplier: w.includes("نصف") ? 0.5 : w.includes("ربع") ? 0.25 : 1,
             }));
             const addonsPayload = p.addons?.map((a, idx) => ({
-              code: a.id || `addon-${idx + 1}`,
-              name: a.name,
+              code: a.id && a.id.length <= 20 ? a.id : `ad-${idx + 1}`,
+              name: a.name.slice(0, 60),
               priceMinor: toMinor(a.price),
               isActive: true,
             }));
+            const seoKeys = [
+              "metaTitle",
+              "metaDescription",
+              "keywords",
+              "slug",
+              "canonicalUrl",
+              "ogImage",
+              "aiSummary",
+              "faqQuestion",
+              "faqAnswer",
+            ] as const;
+            const seoPayload = p.seo
+              ? Object.fromEntries(
+                  seoKeys
+                    .filter((k) => typeof p.seo?.[k] === "string")
+                    .map((k) => [k, p.seo![k]!.trim()]),
+                )
+              : undefined;
 
             if (change.archived === true) {
               await adminApi.archiveProduct(p.id, ver);
@@ -317,7 +335,7 @@ export function useCloudShop() {
                 ...(sizesPayload ? { sizes: sizesPayload } : {}),
                 ...(weightsPayload ? { weights: weightsPayload } : {}),
                 ...(addonsPayload ? { addons: addonsPayload } : {}),
-                ...(p.seo ? { seo: p.seo } : {}),
+                ...(seoPayload && Object.keys(seoPayload).length ? { seo: seoPayload } : {}),
               });
             } else {
               await adminApi.updateProduct(
@@ -341,7 +359,7 @@ export function useCloudShop() {
                   ...(sizesPayload ? { sizes: sizesPayload } : {}),
                   ...(weightsPayload ? { weights: weightsPayload } : {}),
                   ...(addonsPayload ? { addons: addonsPayload } : {}),
-                  ...(p.seo ? { seo: p.seo } : {}),
+                  ...(seoPayload && Object.keys(seoPayload).length ? { seo: seoPayload } : {}),
                 },
                 ver,
               );
@@ -493,7 +511,15 @@ export function useCloudShop() {
       if (e instanceof ApiProblemError && e.status === 409) {
         void loadFromBackend();
       }
-      const msg = e instanceof Error && !("issues" in e) ? e.message : "تحقق من البيانات المدخلة";
+      let msg = "تحقق من البيانات المدخلة";
+      if (e instanceof ApiProblemError) {
+        const firstErr = e.errors?.[0];
+        msg = firstErr ? `${e.messageAr}: ${firstErr.path} (${firstErr.messageAr})` : e.messageAr;
+      } else if (e && typeof e === "object" && "issues" in e && Array.isArray((e as { issues?: { message?: string }[] }).issues)) {
+        msg = (e as { issues: { message?: string }[] }).issues[0]?.message || msg;
+      } else if (e instanceof Error) {
+        msg = e.message;
+      }
       toast.error(msg);
       throw new Error(msg);
     }

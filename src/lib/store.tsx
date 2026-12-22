@@ -200,9 +200,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
   const log = (s: State, action: string): AuditEntry[] => [{ at: new Date().toISOString(), by: "مدير النظام", action }, ...s.audit].slice(0, 200);
 
-  const effectiveProducts = apiCatalog.products ?? ((cloud.records?.products.filter((r) => !r.archived) ?? []) as Product[]);
-  const effectiveBranches = apiCatalog.branches ?? ((cloud.records?.branches.filter((r) => !r.archived) ?? []) as Branch[]);
-  const effectiveCoupons = apiCatalog.coupons ?? ((cloud.records?.coupons.filter((r) => !r.archived) ?? []) as Coupon[]);
+  const isStaff = Boolean(getAccessToken("staff"));
+  const adminProducts = (cloud.records?.products.filter((r) => !r.archived) ?? []) as Product[];
+  const adminBranches = (cloud.records?.branches.filter((r) => !r.archived) ?? []) as Branch[];
+  const adminCoupons = (cloud.records?.coupons.filter((r) => !r.archived) ?? []) as Coupon[];
+
+  const effectiveProducts = isStaff && adminProducts.length ? adminProducts : (apiCatalog.products ?? adminProducts);
+  const effectiveBranches = isStaff && adminBranches.length ? adminBranches : (apiCatalog.branches ?? adminBranches);
+  const effectiveCoupons = isStaff && adminCoupons.length ? adminCoupons : (apiCatalog.coupons ?? adminCoupons);
 
   const ctx: Ctx = {
     ...state,
@@ -219,7 +224,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     customers: (cloud.records?.customers.filter((r) => !r.archived) ?? []) as ShopCustomer[],
     orders: (cloud.records.orders.filter((r) => !r.archived)) as Order[],
     audit: cloud.isAdmin ? cloud.audit.map((a) => ({ at: a.created_at, by: "مدير النظام", action: `${a.action} — ${a.entity} #${a.record_id}` })) : state.audit,
-    visibleProducts: effectiveProducts.filter(isProductVisible),
+    visibleProducts: (apiCatalog.products ?? adminProducts).filter(isProductVisible),
     cartCount: state.cart.reduce((a, c) => a + c.qty, 0),
     addToCart: (item) => setState((s) => {
       const key = item.key ?? `${item.productId}|${item.variant}`;
