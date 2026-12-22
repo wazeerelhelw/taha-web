@@ -5,6 +5,7 @@ import { ApiProblemError, fromMinor, getAccessToken, toMinor } from "./api/clien
 import { onWsInvalidate } from "./api/ws";
 import { branches, coupons, customers, products, seedOrders, type Branch, type CategoryId, type Coupon, type Order, type OrderStatus, type Product } from "./data";
 import { img } from "./images";
+import { resolveWeights, type WeightOption } from "./weights";
 import { recordId, validateRecord, type RecordKind, type ShopCustomer, type ShopRecord, type StoredRecord } from "./shop-records";
 
 // Frontend-only fallback records: saved in this browser's storage when offline.
@@ -22,45 +23,28 @@ const seed = (): Records => ({
 const normalizeAssetUrls = (raw: string) =>
   raw.replace(/\/__l5e\/assets-v1\/[^/"']+\/([^/"']+)/g, "/images/$1");
 
-function parseWeightMultiplier(label: string): number {
-  const normalized = label
-    .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660))
-    .replace(/[٫,]/g, ".")
-    .toLowerCase()
-    .trim();
-
-  const match = normalized.match(/(\d+(?:\.\d+)?)/);
-  if (match) {
-    const num = Number(match[1]);
-    if (Number.isFinite(num) && num > 0) {
-      if (/(?:جرام|جم|\bgr?|\bgrams?)\b/i.test(normalized) || /(?:جرام|جم)/.test(normalized)) {
-        return Math.round((num / 1000) * 1000) / 1000;
-      }
-      return num;
-    }
-  }
-
-  if (normalized.includes("ثلاثة أرباع") || normalized.includes("ثلاث أرباع")) return 0.75;
-  if (normalized.includes("نصف")) return 0.5;
-  if (normalized.includes("ربع")) return 0.25;
-  return 1;
-}
-
-function mapAdminProduct(r: Record<string, unknown>): { rec: StoredRecord; version: number } {
+export function mapAdminProduct(r: Record<string, unknown>): { rec: StoredRecord; version: number } {
   const sizes = Array.isArray(r["sizes"])
     ? (r["sizes"] as Record<string, unknown>[]).map((s) => ({
         id: String(s["id"] ?? ""),
+        ...(s["code"] ? { code: String(s["code"]) } : {}),
         name: String(s["name"] ?? ""),
         note: String(s["note"] ?? ""),
         price: fromMinor(Number(s["priceMinor"] ?? 0)),
       }))
     : undefined;
-  const weights = Array.isArray(r["weights"])
-    ? (r["weights"] as Record<string, unknown>[]).map((w) => String(w["label"] ?? w))
-    : undefined;
+  const weightOptions: WeightOption[] = Array.isArray(r["weights"])
+    ? (r["weights"] as Record<string, unknown>[]).map((w) => ({
+        id: String(w["id"] ?? ""),
+        label: String(w["label"] ?? ""),
+        ...(typeof w["multiplier"] === "number" ? { multiplier: w["multiplier"] } : {}),
+      }))
+    : [];
   const addons = Array.isArray(r["addons"])
     ? (r["addons"] as Record<string, unknown>[]).map((a) => ({
         id: String(a["id"] ?? ""),
+        ...(a["code"] ? { code: String(a["code"]) } : {}),
+        ...(typeof a["isActive"] === "boolean" ? { isActive: a["isActive"] } : {}),
         name: String(a["name"] ?? ""),
         price: fromMinor(Number(a["priceMinor"] ?? 0)),
       }))
@@ -89,11 +73,38 @@ function mapAdminProduct(r: Record<string, unknown>): { rec: StoredRecord; versi
     applicationVisible: r["visibleApp"] !== false,
     archived: Boolean(r["archivedAt"]),
     ...(sizes?.length ? { sizes } : {}),
-    ...(weights?.length ? { weights } : {}),
+    ...(weightOptions.length ? { weights: weightOptions.map((w) => w.label), weightOptions } : {}),
     ...(addons?.length ? { addons } : {}),
     ...(r["seo"] ? { seo: r["seo"] as NonNullable<Product["seo"]> } : {}),
   };
   return { rec: prod, version: Number(r["version"] ?? 1) };
+}
+
+/** Sizes, weights and add-ons as the API expects them, keeping the values it already has. */
+export function productOptionsPayload(p: Product, stored?: Product) {
+  return {
+    sizesPayload: p.sizes?.map((s, idx) => ({
+      code: s.code ?? stored?.sizes?.find((x) => x.id === s.id)?.code ?? (s.id && s.id.length <= 20 ? s.id : `sz-${idx + 1}`),
+      name: s.name.slice(0, 60),
+      note: s.note ? s.note.slice(0, 120) : null,
+      priceMinor: toMinor(s.price),
+    })),
+    weightsPayload: p.weights
+      ? resolveWeights(p.weights, [...(p.weightOptions ?? []), ...(stored?.weightOptions ?? [])]).map((w) => ({
+          ...w,
+          label: w.label.slice(0, 30),
+        }))
+      : undefined,
+    addonsPayload: p.addons?.map((a, idx) => {
+      const known = stored?.addons?.find((x) => x.id === a.id);
+      return {
+        code: a.code ?? known?.code ?? (a.id && a.id.length <= 20 ? a.id : `ad-${idx + 1}`),
+        name: a.name.slice(0, 60),
+        priceMinor: toMinor(a.price),
+        isActive: a.isActive ?? known?.isActive ?? true,
+      };
+    }),
+  };
 }
 
 function mapAdminBranch(r: Record<string, unknown>): { rec: StoredRecord; version: number } {
@@ -303,22 +314,8 @@ export function useCloudShop() {
 
           if (change.kind === "products") {
             const p = valid as Product;
-            const sizesPayload = p.sizes?.map((s, idx) => ({
-              code: s.id && s.id.length <= 20 ? s.id : `sz-${idx + 1}`,
-              name: s.name.slice(0, 60),
-              note: s.note ? s.note.slice(0, 120) : null,
-              priceMinor: toMinor(s.price),
-            }));
-            const weightsPayload = p.weights?.map((w) => ({
-              label: w.slice(0, 30),
-              multiplier: parseWeightMultiplier(w),
-            }));
-            const addonsPayload = p.addons?.map((a, idx) => ({
-              code: a.id && a.id.length <= 20 ? a.id : `ad-${idx + 1}`,
-              name: a.name.slice(0, 60),
-              priceMinor: toMinor(a.price),
-              isActive: true,
-            }));
+            const stored = records.products.find((r) => recordId(r) === id) as Product | undefined;
+            const { sizesPayload, weightsPayload, addonsPayload } = productOptionsPayload(p, stored);
             const seoKeys = [
               "metaTitle",
               "metaDescription",

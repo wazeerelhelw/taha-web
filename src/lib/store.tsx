@@ -54,7 +54,6 @@ type Ctx = State & {
   removeFromCart: (key: string) => void;
   clearCart: () => void;
   toggleFavorite: (id: string) => void;
-  placeOrder: (o: Omit<Order, "id" | "createdAt" | "history" | "status">) => Order;
   setOrderStatus: (id: string, s: OrderStatus) => void;
   updateProduct: (id: string, patch: Partial<Product>) => Promise<void>;
   addProduct: (p: Product) => Promise<void>;
@@ -241,14 +240,6 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       if (getAccessToken("customer")) {
         void (removing ? accountApi.removeFavorite(id) : accountApi.addFavorite(id)).catch(() => {});
       }
-    },
-    placeOrder: (o) => {
-      const maxId = Math.max(12584, ...cloud.records.orders.map((x) => Number((x as Order).id)).filter(Number.isFinite));
-      const now = new Date().toISOString();
-      const order: Order = { ...o, id: String(maxId + 1), createdAt: now, status: "new", history: [{ status: "new", at: now, by: "العميل" }] };
-      void cloud.saveRecord({ kind: "orders", record: order, create: true }).catch(() => {});
-      setState((s) => ({ ...s, cart: [] }));
-      return order;
     },
     setOrderStatus: (id, status) => {
       const order = cloud.records?.orders.find((o) => "id" in o && o.id === id) as Order | undefined;

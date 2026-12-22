@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { img } from "./images";
+import { MAX_WEIGHT_MULTIPLIER } from "./weights";
 import type { Branch, Coupon, Order, Product } from "./data";
 
 export type ShopCustomer = { id: string; name: string; phone: string; city: string; orders: number; spent: number };
@@ -11,8 +12,9 @@ const longText = z.string().trim().min(1, "أكمل الحقول المطلوب�
 const number = z.coerce.number().finite().nonnegative("القيمة لا يمكن أن تكون سالبة");
 const image = z.string().trim().refine((v) => /^(https?:\/\/|\/)/.test(v), "رابط الصورة غير صحيح").default(img.mixed);
 const item = z.object({ productId: text, name: text, image, variant: text, unitPrice: number, qty: number.int().min(1).max(99) });
-const productSize = z.object({ id: text, name: text, note: z.string().trim().max(120), price: number.positive("سعر الحجم يجب أن يكون أكبر من صفر") });
-const productAddon = z.object({ id: text, name: text, price: number });
+const productSize = z.object({ id: text, code: z.string().optional(), name: text, note: z.string().trim().max(120), price: number.positive("سعر الحجم يجب أن يكون أكبر من صفر") });
+const productAddon = z.object({ id: text, code: z.string().optional(), name: text, price: number, isActive: z.boolean().optional() });
+const productWeight = z.object({ id: z.string(), label: text, multiplier: z.coerce.number().positive("معامل السعر يجب أن يكون أكبر من صفر").max(MAX_WEIGHT_MULTIPLIER).optional() });
 const productSeo = z.object({
   metaTitle: z.string().trim().max(120).optional(),
   metaDescription: z.string().trim().max(320).optional(),
@@ -35,6 +37,7 @@ export const recordSchemas = {
     stock: number.int(), minStock: number.int(), sku: text,
     sizes: z.array(productSize).optional(),
     weights: z.array(text).optional(),
+    weightOptions: z.array(productWeight).optional(),
     addons: z.array(productAddon).optional(),
     seo: productSeo,
     visible: z.boolean().optional(),

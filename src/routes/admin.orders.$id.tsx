@@ -472,6 +472,7 @@ async function downloadOrderReceipt(o: Order, contactInfo = contact) {
 
 function mapApiOrder(raw: Record<string, unknown>): {
   order: Order;
+  uuid: string;
   version?: number;
   allowedTransitions?: OrderStatus[];
 } {
@@ -506,7 +507,7 @@ function mapApiOrder(raw: Record<string, unknown>): {
     items: itemsRaw.map((it) => {
       const qty = Number(it["qty"] || it["quantity"] || 1);
       const unitMinor = typeof it["unitMinor"] === "number" ? it["unitMinor"] : (Number(it["unitPriceMinor"]) || 0);
-      const variant = it["variant"] ? String(it["variant"]) : it["size"] ? String(it["size"]) : undefined;
+      const variant = it["variantLabel"] ? String(it["variantLabel"]) : it["variant"] ? String(it["variant"]) : it["size"] ? String(it["size"]) : undefined;
       return {
         productId: String(it["productId"] || ""),
         name: String(it["productName"] || it["name"] || ""),
@@ -517,7 +518,7 @@ function mapApiOrder(raw: Record<string, unknown>): {
       };
     }),
     history: historyRaw.map((h) => ({
-      status: (h["status"] || "pending") as OrderStatus,
+      status: (h["to"] || h["status"] || "pending") as OrderStatus,
       at: String(h["createdAt"] || h["at"] || ""),
       by: String(h["actorName"] || h["by"] || "النظام"),
     })),
@@ -525,6 +526,7 @@ function mapApiOrder(raw: Record<string, unknown>): {
 
   return {
     order,
+    uuid: String(raw["id"] ?? ""),
     ...(typeof raw["version"] === "number" ? { version: raw["version"] } : {}),
     ...(Array.isArray(raw["allowedTransitions"])
       ? { allowedTransitions: raw["allowedTransitions"] as OrderStatus[] }
@@ -534,10 +536,11 @@ function mapApiOrder(raw: Record<string, unknown>): {
 
 function AdminOrderDetails() {
   const { id } = Route.useParams();
-  const { orders, setOrderStatus, siteContact } = useStore();
+  const { orders, setOrderStatus, siteContact, cloud } = useStore();
   const localOrder = orders.find((x) => x.id === id);
 
   const [apiOrder, setApiOrder] = useState<Order | null>(null);
+  const [apiUuid, setApiUuid] = useState("");
   const [apiVersion, setApiVersion] = useState<number | undefined>(undefined);
   const [allowedTransitions, setAllowedTransitions] = useState<OrderStatus[] | undefined>(undefined);
   const [loadingApi, setLoadingApi] = useState<boolean>(() => Boolean(getAccessToken("staff")));
@@ -556,6 +559,7 @@ function AdminOrderDetails() {
         if (!active) return;
         const mapped = mapApiOrder(res.data);
         setApiOrder(mapped.order);
+        setApiUuid(mapped.uuid);
         setApiVersion(mapped.version);
         setAllowedTransitions(mapped.allowedTransitions);
       } catch (err) {
@@ -572,6 +576,7 @@ function AdminOrderDetails() {
               if (!active) return;
               const mapped = mapApiOrder(res2.data);
               setApiOrder(mapped.order);
+              setApiUuid(mapped.uuid);
               setApiVersion(mapped.version);
               setAllowedTransitions(mapped.allowedTransitions);
               return;
@@ -625,11 +630,16 @@ function AdminOrderDetails() {
 
   const handleStatusChange = async (next: OrderStatus) => {
     if (next === o.status || updatingStatus) return;
-    if (getAccessToken("staff") && apiOrder) {
+    if (getAccessToken("staff")) {
+      if (!apiOrder || !apiUuid) {
+        toast.error("تعذر تحميل الطلب من الخادم. حدّث الصفحة ثم حاول مرة أخرى");
+        return;
+      }
       setUpdatingStatus(true);
       try {
+        // The page URL carries the order number; the API only accepts the order UUID here.
         const res = await adminApi.transitionOrderStatus(
-          id,
+          apiUuid,
           next,
           undefined,
           apiVersion !== undefined ? String(apiVersion) : undefined,
@@ -638,15 +648,13 @@ function AdminOrderDetails() {
         setApiOrder(mapped.order);
         setApiVersion(mapped.version);
         setAllowedTransitions(mapped.allowedTransitions);
-        setOrderStatus(o.id, next);
         toast.success(`تم تحديث حالة الطلب #${o.id} إلى "${statusLabels[next]}"`);
+        void cloud.retry();
       } catch (err) {
         if (err instanceof ApiProblemError) {
           toast.error(err.messageAr || "تعذر تحديث حالة الطلب");
         } else if (isNetworkError(err)) {
-          setOrderStatus(o.id, next);
-          setApiOrder((prev) => (prev ? { ...prev, status: next } : prev));
-          toast.success(`تم تحديث حالة الطلب #${o.id} محلياً إلى "${statusLabels[next]}"`);
+          toast.error("انقطع الاتصال ولم يتأكد تغيير الحالة. حدّث الصفحة للتأكد ثم حاول مرة أخرى");
         } else {
           toast.error("حدث خطأ أثناء تحديث حالة الطلب");
         }

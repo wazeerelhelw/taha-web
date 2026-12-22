@@ -1,13 +1,14 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { Banknote, Check, CheckCircle2, CreditCard, Lock, MapPin, ReceiptText, ShoppingBag, Trash2, User, Wallet } from "lucide-react";
-import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Price, QtyStepper } from "@/components/site/Shared";
 import { accountApi, type CustomerAddress } from "@/lib/api/account";
-import { ApiProblemError, fromMinor, getAccessToken, isNetworkError } from "@/lib/api/client";
+import { ApiProblemError, fromMinor, getAccessToken } from "@/lib/api/client";
 import { storefrontApi, type ApiDeliveryZone, type ApiSiteConfig, type CartQuoteResponse, type DeliveryDayAvailability } from "@/lib/api/storefront";
 import { applyCoupon, DELIVERY_FEE, paymentLabels, statusLabels, type Order, type OrderStatus } from "@/lib/data";
+import { checkoutKey, clearCheckoutKey } from "@/lib/checkout";
 import { useStore } from "@/lib/store";
 import { img } from "@/lib/images";
 
@@ -29,7 +30,7 @@ const steps = ["السلة", "بيانات الطلب", "الدفع", "تأكي�
 const field = "h-11 w-full rounded-xl border border-border bg-card px-4 text-sm outline-none focus:ring-2 focus:ring-ring aria-[invalid=true]:border-destructive";
 
 function CartPage() {
-  const { cart, setQty, removeFromCart, clearCart, placeOrder, branches, coupons, user } = useStore();
+  const { cart, setQty, removeFromCart, clearCart, branches, coupons, user } = useStore();
   const [step, setStep] = useState(0);
   const [code, setCode] = useState("");
   const [coupon, setCoupon] = useState<{ code: string; discount: number } | null>(null);
@@ -54,10 +55,10 @@ function CartPage() {
   const [selectedSlotId, setSelectedSlotId] = useState<string>("asap");
   const [availability, setAvailability] = useState<DeliveryDayAvailability[]>([]);
   const [quote, setQuote] = useState<CartQuoteResponse | null>(null);
-  const idempotencyKeyRef = useRef<string>(crypto.randomUUID());
+  const [submitError, setSubmitError] = useState("");
 
   useEffect(() => {
-    if (!selectedBranchId && branches[0]?.id) {
+    if (branches[0]?.id && !branches.some((b) => b.id === selectedBranchId)) {
       setSelectedBranchId(branches[0].id);
     }
   }, [branches, selectedBranchId]);
@@ -90,10 +91,6 @@ function CartPage() {
       });
     return () => { cancelled = true; };
   }, [user?.phone]);
-
-  useEffect(() => {
-    idempotencyKeyRef.current = crypto.randomUUID();
-  }, [cart]);
 
   useEffect(() => {
     let cancelled = false;
@@ -196,7 +193,9 @@ function CartPage() {
   };
 
   const ordersBlocked = siteConfig?.acceptOrders === false;
-  const quoteBlocked = quote ? !quote.canCheckout : false;
+  // Items added while the shop was offline carry local ids that the server cannot accept.
+  const staleItems = siteConfig ? cart.filter((c) => !uuidRegex.test(c.productId)) : [];
+  const quoteBlocked = staleItems.length > 0 || (quote ? !quote.canCheckout : false);
 
   const submit = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -212,108 +211,106 @@ function CartPage() {
     if (v("address").length < 5) errs.address = "يرجى إدخال العنوان بالتفصيل";
     setErrors(errs);
     if (Object.keys(errs).length) return;
+    const fail = (message: string) => {
+      setSubmitError(message);
+      toast.error(message);
+      setSubmitting(false);
+      setStep(1);
+    };
+    setSubmitError("");
     setSubmitting(true);
     setStep(2);
 
     const branchObj = branches.find((b) => b.id === v("branch"));
-    const canSendToApi = cart.every((c) => uuidRegex.test(c.productId)) && branchObj && uuidRegex.test(branchObj.id);
-
-    if (canSendToApi) {
-      void (async () => {
-        try {
-          const allZones = zones.length ? zones : (await storefrontApi.getDeliveryZones()).data;
-          const matchedZone =
-            allZones.find((z) => z.city === v("governorate") && z.district === v("area")) ??
-            allZones.find((z) => z.city === v("governorate")) ??
-            allZones[0];
-          if (!matchedZone) throw new Error("لا توجد منطقة توصيل متاحة");
-
-          const created = await storefrontApi.createOrder(
-            {
-              customer: { name: v("name"), phone: v("phone"), ...(v("email") ? { email: v("email") } : {}) },
-              delivery: {
-                zoneId: matchedZone.id,
-                address: v("address"),
-                branchId: branchObj.id,
-                ...(availability.length > 0 && selectedSlotId !== "asap"
-                  ? { slotId: selectedSlotId }
-                  : { slot }),
-              },
-              ...(v("notes") ? { notes: v("notes") } : {}),
-              paymentMethod: payment,
-              items: cart.map((c) => ({
-                productId: c.productId,
-                ...(c.sizeId ? { sizeId: c.sizeId } : {}),
-                ...(c.weightId ? { weightId: c.weightId } : {}),
-                addonIds: c.addonIds ?? [],
-                qty: c.qty,
-              })),
-              ...(coupon ? { couponCode: coupon.code } : {}),
-              captchaToken: "local-dev",
-            },
-            idempotencyKeyRef.current,
-          );
-
-          const mappedOrder: Order = {
-            id: created.orderNumber,
-            customer: v("name"),
-            phone: v("phone"),
-            email: v("email"),
-            governorate: v("governorate"),
-            area: v("area"),
-            address: v("address"),
-            branch: branchObj.name,
-            payment,
-            items: cart.map(({ key: _k, ...c }) => c),
-            subtotal: fromMinor(created.totals.subtotalMinor),
-            delivery: fromMinor(created.totals.deliveryMinor),
-            discount: fromMinor(created.totals.discountMinor),
-            total: fromMinor(created.totals.totalMinor),
-            status: (created.status as OrderStatus) || "new",
-            source: "website",
-            createdAt: created.createdAt,
-            history: [{ status: "new", at: created.createdAt, by: "العميل" }],
-          };
-          setTrackingToken(created.trackingToken ?? null);
-          setOrder(mappedOrder);
-          clearCart();
-          setStep(3);
-          setSubmitting(false);
-          window.scrollTo({ top: 0 });
-          return;
-        } catch (err) {
-          if (!isNetworkError(err)) {
-            toast.error(err instanceof ApiProblemError ? err.messageAr : "تعذر إتمام الطلب");
-            if (err instanceof ApiProblemError && (err.status === 409 || err.code === "DELIVERY_SLOT_UNAVAILABLE")) {
-              setSelectedSlotId("asap");
-              void loadAvailability(branchObj.id, selectedZone?.id);
-            }
-            setSubmitting(false);
-            setStep(1);
-            return;
-          }
-        }
-        // Fallback to local order if backend went offline
-        const o = placeOrder({
-          customer: v("name"), phone: v("phone"), email: v("email"), governorate: v("governorate"), area: v("area"), address: v("address"),
-          branch: branchObj?.name ?? "", payment,
-          items: cart.map(({ key: _k, ...c }) => c), subtotal, delivery, discount: disc, total, source: "website",
-        });
-        setOrder(o); setStep(3); setSubmitting(false);
-        window.scrollTo({ top: 0 });
-      })();
+    if (!branchObj || !uuidRegex.test(branchObj.id) || !cart.every((c) => uuidRegex.test(c.productId))) {
+      fail("لم يتم إرسال طلبك: تعذر الاتصال بالمتجر. سلتك محفوظة، حدّث الصفحة وحاول مرة أخرى.");
       return;
     }
 
-    setTimeout(() => {
-      const o = placeOrder({
-        customer: v("name"), phone: v("phone"), email: v("email"), governorate: v("governorate"), area: v("area"), address: v("address"),
-        branch: branchObj?.name ?? "", payment,
-        items: cart.map(({ key: _k, ...c }) => c), subtotal, delivery, discount: disc, total, source: "website",
-      });
-      setOrder(o); setStep(3); setSubmitting(false);
-      window.scrollTo({ top: 0 });
-    }, 700);
+    void (async () => {
+      try {
+        const allZones = zones.length ? zones : (await storefrontApi.getDeliveryZones()).data;
+        const matchedZone =
+          allZones.find((z) => z.city === v("governorate") && z.district === v("area"));
+        if (!matchedZone) {
+          setZones(allZones);
+          setArea("");
+          fail("لم يتم إرسال طلبك: اختر منطقة التوصيل من القائمة المحدّثة ثم حاول مرة أخرى.");
+          return;
+        }
+
+        const created = await storefrontApi.createOrder(
+          {
+            customer: { name: v("name"), phone: v("phone"), ...(v("email") ? { email: v("email") } : {}) },
+            delivery: {
+              zoneId: matchedZone.id,
+              address: v("address"),
+              branchId: branchObj.id,
+              ...(availability.length > 0 && selectedSlotId !== "asap"
+                ? { slotId: selectedSlotId }
+                : { slot }),
+            },
+            ...(v("notes") ? { notes: v("notes") } : {}),
+            paymentMethod: payment,
+            items: cart.map((c) => ({
+              productId: c.productId,
+              ...(c.sizeId ? { sizeId: c.sizeId } : {}),
+              ...(c.weightId ? { weightId: c.weightId } : {}),
+              addonIds: c.addonIds ?? [],
+              qty: c.qty,
+            })),
+            ...(coupon ? { couponCode: coupon.code } : {}),
+            captchaToken: "local-dev",
+          },
+          checkoutKey(cart),
+        );
+
+        const mappedOrder: Order = {
+          id: created.orderNumber,
+          customer: v("name"),
+          phone: v("phone"),
+          email: v("email"),
+          governorate: v("governorate"),
+          area: v("area"),
+          address: v("address"),
+          branch: branchObj.name,
+          payment,
+          items: cart.map(({ key: _k, ...c }) => c),
+          subtotal: fromMinor(created.totals.subtotalMinor),
+          delivery: fromMinor(created.totals.deliveryMinor),
+          discount: fromMinor(created.totals.discountMinor),
+          total: fromMinor(created.totals.totalMinor),
+          status: (created.status as OrderStatus) || "new",
+          source: "website",
+          createdAt: created.createdAt,
+          history: [{ status: "new", at: created.createdAt, by: "العميل" }],
+        };
+        setTrackingToken(created.trackingToken ?? null);
+        setOrder(mappedOrder);
+        clearCheckoutKey();
+        clearCart();
+        setStep(3);
+        setSubmitting(false);
+        window.scrollTo({ top: 0 });
+        return;
+      } catch (err) {
+        if (!(err instanceof ApiProblemError) || err.status >= 500) {
+          // The order may or may not have arrived; the same key makes a retry safe.
+          fail("لم يصلنا تأكيد طلبك بسبب مشكلة في الاتصال. سلتك وبياناتك محفوظة، اضغط «تأكيد الطلب» مرة أخرى ولن يتكرر الطلب.");
+          return;
+        }
+        if (err.code === "IDEMPOTENCY_MISMATCH") {
+          clearCheckoutKey();
+          fail("وصلنا طلب سابق بنفس السلة لكن ببيانات مختلفة. تواصل معنا لتعديله، أو اضغط «تأكيد الطلب» مرة أخرى لإرسال طلب جديد.");
+          return;
+        }
+        if (err.status === 409 || err.code === "DELIVERY_SLOT_UNAVAILABLE") {
+          setSelectedSlotId("asap");
+          void loadAvailability(branchObj.id, selectedZone?.id);
+        }
+        fail(err.messageAr);
+      }
+    })();
   };
 
   if (step === 3 && order) {
@@ -434,6 +431,11 @@ function CartPage() {
                   المتجر لا يستقبل طلبات جديدة حالياً. يرجى المحاولة لاحقاً.
                 </p>
               )}
+              {staleItems.length > 0 && (
+                <p role="alert" className="mt-4 rounded-xl border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm font-bold text-destructive">
+                  هذه المنتجات لم تعد صالحة للطلب: {staleItems.map((c) => c.name).join("، ")}. احذفها من السلة وأضفها مرة أخرى من صفحة المنتجات.
+                </p>
+              )}
               {quote && quote.problems.length > 0 && (
                 <ul role="alert" className="mt-4 space-y-1 rounded-xl border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm text-destructive">
                   {quote.problems.map((prob, idx) => <li key={idx}>⚠ {prob.messageAr}</li>)}
@@ -446,6 +448,11 @@ function CartPage() {
               {ordersBlocked && (
                 <p role="alert" className="rounded-xl border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm font-bold text-destructive">
                   المتجر لا يستقبل طلبات جديدة حالياً.
+                </p>
+              )}
+              {staleItems.length > 0 && (
+                <p role="alert" className="rounded-xl border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm font-bold text-destructive">
+                  هذه المنتجات لم تعد صالحة للطلب: {staleItems.map((c) => c.name).join("، ")}. احذفها من السلة وأضفها مرة أخرى من صفحة المنتجات.
                 </p>
               )}
               {quote && quote.problems.length > 0 && (
@@ -582,6 +589,9 @@ function CartPage() {
                 </div>
                 {payment !== "cod" && <p className="mt-3 text-xs text-muted-foreground">سيتم تحويلك لبوابة الدفع الآمنة — لا نقوم بتخزين بيانات البطاقة.</p>}
               </Card>
+              {submitError && (
+                <p role="alert" className="rounded-xl border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm font-bold text-destructive">{submitError}</p>
+              )}
               <Button type="submit" variant="brown" disabled={submitting || ordersBlocked || quoteBlocked} className="h-14 w-full text-lg"><Lock /> {submitting ? "جاري تأكيد الطلب..." : "تأكيد الطلب"}</Button>
               <button type="button" onClick={() => setStep(0)} className="w-full text-sm text-muted-foreground underline">العودة إلى السلة</button>
             </form>

@@ -11,8 +11,8 @@ export const categories: { id: CategoryId; name: string; image: string }[] = [
   { id: "offers", name: "العروض الخاصة", image: img.catOffers },
 ];
 
-export type Size = { id: string; name: string; note: string; price: number };
-export type Addon = { id: string; name: string; price: number };
+export type Size = { id: string; code?: string; name: string; note: string; price: number };
+export type Addon = { id: string; code?: string; name: string; price: number; isActive?: boolean };
 export type ProductSeo = {
   metaTitle?: string;
   metaDescription?: string;

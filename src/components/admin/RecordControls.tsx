@@ -8,6 +8,7 @@ import { categories, DELIVERY_FEE, paymentLabels, statusLabels, type Addon, type
 import { img } from "@/lib/images";
 import { useStore } from "@/lib/store";
 import { orderTotals, recordId, recordName, validateRecord, type RecordKind, type ShopRecord } from "@/lib/shop-records";
+import { MAX_WEIGHT_MULTIPLIER, parseWeightMultiplier, type WeightOption } from "@/lib/weights";
 import { useCatalogTaxonomies } from "@/lib/catalog-taxonomies";
 import { adminApi } from "@/lib/api/admin";
 import { ApiProblemError, getAccessToken } from "@/lib/api/client";
@@ -94,7 +95,13 @@ function RecordEditor({ kind, record, create, close }: { kind: RecordKind; recor
   const [tags, setTags] = useState<string[]>(prod?.tags ?? []);
   const [newTag, setNewTag] = useState("");
   const [sizes, setSizes] = useState<Size[]>(prod?.sizes ?? []);
-  const [weights, setWeights] = useState<string[]>(prod?.weights ?? []);
+  const [weights, setWeights] = useState<WeightOption[]>(() =>
+    (prod?.weights ?? []).map((label) => {
+      const known = prod?.weightOptions?.find((w) => w.label === label);
+      const multiplier = known?.multiplier ?? parseWeightMultiplier(label);
+      return { id: known?.id ?? "", label, ...(multiplier === null ? {} : { multiplier }) };
+    }),
+  );
   const [newWeight, setNewWeight] = useState("");
   const [addons, setAddons] = useState<Addon[]>(prod?.addons ?? []);
   const [extraGallery, setExtraGallery] = useState<string[]>(prod?.gallery ? prod.gallery.slice(1) : []);
@@ -159,7 +166,12 @@ function RecordEditor({ kind, record, create, close }: { kind: RecordKind; recor
   const addWeight = () => {
     const trimmed = newWeight.trim();
     if (!trimmed) return;
-    if (!weights.includes(trimmed)) setWeights((list) => [...list, trimmed]);
+    const multiplier = parseWeightMultiplier(trimmed);
+    if (multiplier === null) {
+      toast.error("اكتب الوزن بالأرقام والوحدة، مثل: 1.5 كجم أو 500 جم");
+      return;
+    }
+    if (!weights.some((w) => w.label === trimmed)) setWeights((list) => [...list, { id: "", label: trimmed, multiplier }]);
     setNewWeight("");
   };
 
@@ -187,7 +199,13 @@ function RecordEditor({ kind, record, create, close }: { kind: RecordKind; recor
       const cleanedSizes = sizes
         .filter((s) => s.name.trim() || s.price > 0)
         .map((s) => ({ ...s, id: s.id.trim() || crypto.randomUUID().slice(0, 6), name: s.name.trim(), note: s.note.trim(), price: Number(s.price) }));
-      const cleanedWeights = weights.map((w) => w.trim()).filter(Boolean);
+      const cleanedWeights = weights.filter((w) => w.label);
+      const badWeight = cleanedWeights.find((w) => !w.multiplier || w.multiplier <= 0 || w.multiplier > MAX_WEIGHT_MULTIPLIER);
+      if (badWeight) {
+        setError(`أدخل معامل سعر صحيح للوزن «${badWeight.label}»`);
+        setActiveTab("variants");
+        return;
+      }
       const cleanedAddons = addons
         .filter((a) => a.name.trim())
         .map((a) => ({ ...a, id: a.id.trim() || crypto.randomUUID().slice(0, 6), name: a.name.trim(), price: Number(a.price) }));
@@ -195,7 +213,8 @@ function RecordEditor({ kind, record, create, close }: { kind: RecordKind; recor
       patch["gallery"] = cleanedGallery.length ? cleanedGallery : [mainImage];
       patch["tags"] = tags;
       patch["sizes"] = cleanedSizes.length ? cleanedSizes : undefined;
-      patch["weights"] = cleanedWeights.length ? cleanedWeights : undefined;
+      patch["weights"] = cleanedWeights.length ? cleanedWeights.map((w) => w.label) : undefined;
+      patch["weightOptions"] = cleanedWeights.length ? cleanedWeights : undefined;
       patch["addons"] = cleanedAddons.length ? cleanedAddons : undefined;
       const cleanedSeo: ProductSeo = {};
       for (const [k, v] of Object.entries(seo)) {
@@ -548,15 +567,36 @@ function RecordEditor({ kind, record, create, close }: { kind: RecordKind; recor
               </Button>
             </div>
             {weights.length > 0 ? (
-              <div className="flex flex-wrap gap-2 pt-1">
-                {weights.map((w, idx) => (
-                  <span key={w} className="inline-flex items-center gap-1.5 rounded-full border border-gold/40 bg-secondary px-3 py-1.5 text-xs font-bold text-brown-deep">
-                    {w}
-                    <button type="button" aria-label={`إزالة الوزن ${w}`} onClick={() => setWeights((list) => list.filter((_, n) => n !== idx))} className="text-muted-foreground hover:text-destructive">
-                      <X className="h-3.5 w-3.5" />
-                    </button>
-                  </span>
-                ))}
+              <div className="space-y-2 pt-1">
+                <p className="text-xs text-muted-foreground">سعر الوزن = سعر المنتج × المعامل. مثال: معامل 2 كجم هو 2.</p>
+                {weights.map((w, idx) => {
+                  const expected = parseWeightMultiplier(w.label);
+                  return (
+                    <div key={w.label} className="flex flex-wrap items-center gap-2 rounded-xl border border-gold/40 bg-secondary px-3 py-2 text-xs font-bold text-brown-deep">
+                      <span className="min-w-20">{w.label}</span>
+                      <label className="flex items-center gap-2">
+                        المعامل
+                        <input
+                          type="number"
+                          step="any"
+                          aria-label={`معامل سعر ${w.label}`}
+                          value={w.multiplier ?? ""}
+                          onChange={(e) => {
+                            const { value } = e.target;
+                            setWeights((list) => list.map((x, n) => (n !== idx ? x : { id: x.id, label: x.label, ...(value === "" ? {} : { multiplier: Number(value) }) })));
+                          }}
+                          className={`${inputCls} h-9 w-24 rounded-lg bg-card text-sm`}
+                        />
+                      </label>
+                      <button type="button" aria-label={`إزالة الوزن ${w.label}`} onClick={() => setWeights((list) => list.filter((_, n) => n !== idx))} className="ms-auto text-muted-foreground hover:text-destructive">
+                        <X className="h-4 w-4" />
+                      </button>
+                      {expected !== null && w.multiplier !== expected && (
+                        <p role="alert" className="w-full text-destructive">المعامل لا يطابق الوزن المكتوب. المتوقع: {expected}</p>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
             ) : (
               <p className="text-xs text-muted-foreground">اختياري. أضف أوزاناً لتظهر كأزرار اختيار في صفحة المنتج وفلتر الوزن.</p>
