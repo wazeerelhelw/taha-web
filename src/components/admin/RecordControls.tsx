@@ -34,7 +34,7 @@ const fields: Record<RecordKind, Field[]> = {
     { key: "description", label: "الوصف", type: "textarea" },
     { key: "image", label: "رابط الصورة الرئيسية" },
   ],
-  branches: [{ key: "name", label: "اسم الفرع" }, { key: "city", label: "المدينة", options: options({ cairo: "القاهرة", giza: "الجيزة" }) }, { key: "address", label: "العنوان" }, { key: "hours", label: "المواعيد" }, { key: "phone", label: "الهاتف" }, { key: "lat", label: "خط العرض", type: "number" }, { key: "lng", label: "خط الطول", type: "number" }, { key: "mapUrl", label: "رابط الخريطة", type: "url", optional: true }, { key: "image", label: "رابط الصورة" }],
+  branches: [{ key: "name", label: "اسم الفرع" }, { key: "city", label: "المدينة", options: options({ cairo: "القاهرة", giza: "الجيزة" }) }, { key: "address", label: "العنوان" }, { key: "hours", label: "المواعيد" }, { key: "phone", label: "الهاتف" }, { key: "opensAt", label: "وقت الفتح (HH:MM)", optional: true }, { key: "closesAt", label: "وقت الإغلاق (HH:MM)", optional: true }, { key: "slotCapacity", label: "سعة الفترة (طلبات/فترة)", type: "number", optional: true }, { key: "lat", label: "خط العرض", type: "number" }, { key: "lng", label: "خط الطول", type: "number" }, { key: "mapUrl", label: "رابط الخريطة", type: "url", optional: true }, { key: "image", label: "رابط الصورة" }],
   coupons: [{ key: "code", label: "كود الكوبون" }, { key: "title", label: "العرض" }, { key: "description", label: "الوصف", type: "textarea" }, { key: "type", label: "نوع الخصم", options: options({ fixed: "مبلغ ثابت", percent: "نسبة مئوية" }) }, { key: "value", label: "قيمة الخصم", type: "number" }, { key: "minOrder", label: "الحد الأدنى للطلب", type: "number" }, { key: "expires", label: "ينتهي في", type: "date" }, { key: "image", label: "رابط الصورة" }],
   customers: [{ key: "name", label: "اسم العميل" }, { key: "phone", label: "الهاتف" }, { key: "city", label: "المدينة" }, { key: "orders", label: "عدد الطلبات", type: "number" }, { key: "spent", label: "إجمالي الإنفاق", type: "number" }],
   orders: [{ key: "customer", label: "اسم العميل" }, { key: "phone", label: "الهاتف" }, { key: "governorate", label: "المحافظة" }, { key: "area", label: "المنطقة" }, { key: "address", label: "العنوان" }, { key: "branch", label: "الفرع" }, { key: "payment", label: "طريقة الدفع", options: options(paymentLabels) }, { key: "status", label: "الحالة", options: options(statusLabels) }, { key: "delivery", label: "رسوم التوصيل", type: "number" }, { key: "discount", label: "الخصم", type: "number" }],
@@ -170,7 +170,17 @@ function RecordEditor({ kind, record, create, close }: { kind: RecordKind; recor
     const patch: Record<string, unknown> = Object.fromEntries(fields[kind].map((f) => [f.key, f.type === "number" ? Number(form.get(f.key)) : String(form.get(f.key) ?? "").trim()]));
     if (!create && kind === "coupons") patch["code"] = recordId(record);
     if (kind === "coupons") patch["code"] = String(patch["code"]).toUpperCase();
-    if (kind === "branches" && !patch["mapUrl"]) delete patch["mapUrl"];
+    if (kind === "branches") {
+      if (!patch["mapUrl"]) delete patch["mapUrl"];
+      if (!patch["opensAt"]) delete patch["opensAt"];
+      if (!patch["closesAt"]) delete patch["closesAt"];
+      const rawCap = String(form.get("slotCapacity") ?? "").trim();
+      if (!rawCap) {
+        delete patch["slotCapacity"];
+      } else {
+        patch["slotCapacity"] = Number(rawCap);
+      }
+    }
     if (kind === "products") {
       const mainImage = String(patch["image"] ?? "").trim();
       const cleanedGallery = [mainImage, ...extraGallery.map((u) => u.trim()).filter(Boolean)];

@@ -220,7 +220,7 @@ function AdminMessagesPage() {
                   </span>
                 </td>
                 <td className="text-xs text-muted-foreground" suppressHydrationWarning>
-                  {new Date(m.createdAt).toLocaleString("ar-EG")}
+                  {new Date(m.createdAt).toLocaleString("en-GB")}
                 </td>
                 <td onClick={(e) => e.stopPropagation()}>
                   <div className="flex items-center gap-1">

@@ -78,7 +78,23 @@ export const products: Product[] = [
 
 export const getProduct = (id: string) => products.find((p) => p.id === id);
 
-export type Branch = { id: string; city: "cairo" | "giza"; name: string; address: string; hours: string; phone: string; image: string; lat: number; lng: number; mapUrl?: string };
+export type Branch = {
+  id: string;
+  city: "cairo" | "giza";
+  name: string;
+  address: string;
+  hours: string;
+  phone: string;
+  image: string;
+  lat: number;
+  lng: number;
+  mapUrl?: string;
+  opensAt?: string;
+  closesAt?: string;
+  closedWeekdays?: number[];
+  slotCapacity?: number | null;
+  ordersCount?: number;
+};
 export const branches: Branch[] = [
   { id: "tahrir", city: "cairo", name: "فرع ميدان التحرير", address: "ميدان التحرير - القاهرة", hours: "يومياً من 8:00 ص إلى 12:00 ص", phone: "0100 741 9344", image: img.store1, lat: 30.0444, lng: 31.2357 },
   { id: "nasr", city: "cairo", name: "فرع مدينة نصر", address: "شارع عباس العقاد - مدينة نصر - القاهرة", hours: "يومياً من 8:00 ص إلى 12:00 ص", phone: "0102 345 6789", image: img.store2, lat: 30.0566, lng: 31.3417 },

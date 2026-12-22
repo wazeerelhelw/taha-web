@@ -94,4 +94,51 @@ export const accountApi = {
       method: "POST",
       channel: "customer",
     }),
+
+  listNotifications: (query?: { page?: number; limit?: number; unread?: boolean }) =>
+    apiRequest<{
+      data: CustomerNotification[];
+      meta: { page: number; limit: number; total: number; totalPages: number };
+    }>("/api/v1/me/notifications", {
+      channel: "customer",
+      query: {
+        ...(query?.page ? { page: query.page } : {}),
+        ...(query?.limit ? { limit: query.limit } : {}),
+        ...(query?.unread ? { unread: "true" } : {}),
+      },
+    }),
+
+  getUnreadNotificationsCount: () =>
+    apiRequest<{ count: number }>("/api/v1/me/notifications/unread-count", {
+      channel: "customer",
+    }),
+
+  markNotificationRead: (id: string) =>
+    apiRequest<CustomerNotification>(`/api/v1/me/notifications/${encodeURIComponent(id)}/read`, {
+      method: "POST",
+      channel: "customer",
+    }),
+
+  markAllNotificationsRead: () =>
+    apiRequest<{ updated: number }>("/api/v1/me/notifications/read-all", {
+      method: "POST",
+      channel: "customer",
+    }),
+};
+
+export type CustomerNotification = {
+  id: string;
+  type:
+    | "order_new"
+    | "order_confirmed"
+    | "order_preparing"
+    | "order_delivering"
+    | "order_done"
+    | "order_cancelled"
+    | string;
+  title: string;
+  body: string;
+  orderNumber: string;
+  createdAt: string;
+  readAt: string | null;
 };

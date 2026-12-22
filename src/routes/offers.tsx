@@ -51,7 +51,7 @@ function Offers() {
                     <h2 className="text-xl font-extrabold">{c.title}</h2>
                     <p className="text-sm text-muted-foreground">{c.description}</p>
                     <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
-                      <span className="flex items-center gap-1"><CalendarDays className="h-4 w-4" />صالح حتى {new Date(c.expires).toLocaleDateString("ar-EG")}</span>
+                      <span className="flex items-center gap-1"><CalendarDays className="h-4 w-4" />صالح حتى {new Date(c.expires).toLocaleDateString("en-GB")}</span>
                       {c.minOrder > 0 && <span className="rounded-full bg-secondary px-2 py-0.5 font-bold text-brown-deep">الحد الأدنى: {fmt(c.minOrder)} ج.م</span>}
                     </div>
                     <div className="flex items-center justify-between rounded-xl border-2 border-dashed border-gold bg-secondary px-4 py-2">

@@ -17,6 +17,7 @@ export type WsEntityScope =
   | "users"
   | "permissions"
   | "favorites"
+  | "notifications"
   | "all";
 
 export const WS_INVALIDATE_EVENT = "abutaha-ws-invalidate";
@@ -49,6 +50,7 @@ function normalizeScope(raw: string): WsEntityScope | null {
   if (s.includes("customer")) return "customers";
   if (s.includes("message")) return "messages";
   if (s.includes("favorite")) return "favorites";
+  if (s.includes("notif")) return "notifications";
   return null;
 }
 

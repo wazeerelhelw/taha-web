@@ -1,6 +1,8 @@
 import { createFileRoute } from "@tanstack/react-router";
 import {
   Bell,
+  ChevronLeft,
+  ChevronRight,
   Download,
   Eye,
   EyeOff,
@@ -42,6 +44,7 @@ import { useStore } from "@/lib/store";
 import { cn } from "@/lib/utils";
 import { roleLabels } from "./admin";
 import { adminApi } from "@/lib/api/admin";
+import { staffAuth, type StaffSessionInfo } from "@/lib/api/auth";
 import { ApiProblemError, fromMinor, getAccessToken, isNetworkError, toMinor } from "@/lib/api/client";
 import { onWsInvalidate } from "@/lib/api/ws";
 
@@ -59,7 +62,7 @@ export const Route = createFileRoute("/admin/settings")({
   component: AdminSettings,
 });
 
-type TabId = "permissions" | "store" | "delivery" | "contact" | "smtp" | "notifications" | "audit";
+type TabId = "permissions" | "store" | "delivery" | "contact" | "smtp" | "notifications" | "security" | "audit";
 
 function unwrapSection(res: { data: Record<string, unknown>; etag: string | null } | null): {
   value: Record<string, unknown> | null;
@@ -101,7 +104,68 @@ function AdminSettings() {
   const [userVersions, setUserVersions] = useState<Record<string, number>>({});
   const [zoneVersions, setZoneVersions] = useState<Record<string, number>>({});
   const [apiAudit, setApiAudit] = useState<{ action: string; by: string; at: string }[]>([]);
+  const [auditPage, setAuditPage] = useState(1);
+  const [auditTotalPages, setAuditTotalPages] = useState(1);
+  const [auditTotal, setAuditTotal] = useState(0);
+  const [auditLoading, setAuditLoading] = useState(false);
   const [testingSmtp, setTestingSmtp] = useState(false);
+  const [pwForm, setPwForm] = useState({ current: "", next: "", confirm: "" });
+  const [pwBusy, setPwBusy] = useState(false);
+  const [sessions, setSessions] = useState<StaffSessionInfo[]>([]);
+  const [sessionsLoading, setSessionsLoading] = useState(false);
+
+  const loadSessions = useCallback(async () => {
+    if (!getAccessToken("staff")) return;
+    setSessionsLoading(true);
+    try {
+      const res = await staffAuth.listSessions();
+      setSessions(res.data ?? []);
+    } catch {
+      /* ignore */
+    } finally {
+      setSessionsLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (tab === "security") void loadSessions();
+  }, [tab, loadSessions]);
+
+  useEffect(() => {
+    if (tab !== "audit" || !getAccessToken("staff")) return;
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      setAuditLoading(true);
+      adminApi
+        .listAuditLogs({
+          page: auditPage,
+          limit: 20,
+          ...(auditQuery.trim() ? { q: auditQuery.trim() } : {}),
+        })
+        .then((res) => {
+          if (cancelled) return;
+          const rows = (res.data as Record<string, unknown>[]).map((a) => ({
+            action: String(a["action"] || a["event"] || ""),
+            by: String(a["actorName"] || a["actorEmail"] || a["by"] || "النظام"),
+            at: String(a["createdAt"] || a["at"] || new Date().toISOString()),
+          }));
+          setApiAudit(rows);
+          const meta = (res.meta ?? {}) as { total?: number; totalPages?: number };
+          setAuditTotal(Number(meta.total ?? rows.length));
+          setAuditTotalPages(Math.max(1, Number(meta.totalPages ?? 1)));
+        })
+        .catch(() => {
+          /* keep existing/local audit fallback */
+        })
+        .finally(() => {
+          if (!cancelled) setAuditLoading(false);
+        });
+    }, 200);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [tab, auditPage, auditQuery]);
 
   const loadBackendSettings = useCallback(async () => {
     if (!getAccessToken("staff")) return;
@@ -193,6 +257,9 @@ function AdminSettings() {
             at: String(a["createdAt"] || a["at"] || new Date().toISOString()),
           })),
         );
+        const meta = (auditRes.meta ?? {}) as { total?: number; totalPages?: number };
+        setAuditTotal(Number(meta.total ?? auditRes.data.length));
+        setAuditTotalPages(Math.max(1, Number(meta.totalPages ?? 1)));
       }
 
       const storeVal = storeUnwrapped.value;
@@ -249,6 +316,7 @@ function AdminSettings() {
     { id: "contact", label: "التواصل والموقع", icon: Globe },
     { id: "smtp", label: "البريد (SMTP)", icon: Mail },
     { id: "notifications", label: "الإشعارات و SEO / GEO / AEO", icon: Bell },
+    { id: "security", label: "أمان الحساب والجلسات", icon: KeyRound },
     { id: "audit", label: "سجل العمليات", icon: History },
   ];
 
@@ -552,13 +620,19 @@ function AdminSettings() {
     return true;
   });
 
-  const effectiveAudit = apiAudit.length ? apiAudit : audit;
-  const filteredAudit = effectiveAudit.filter(
-    (a) =>
-      !auditQuery ||
-      a.action.toLowerCase().includes(auditQuery.trim().toLowerCase()) ||
-      a.by.toLowerCase().includes(auditQuery.trim().toLowerCase()),
-  );
+  const isRemoteAudit = Boolean(getAccessToken("staff")) && apiAudit.length > 0;
+  const effectiveAudit = isRemoteAudit ? apiAudit : audit;
+  const filteredAudit = isRemoteAudit
+    ? effectiveAudit
+    : effectiveAudit.filter(
+        (a) =>
+          !auditQuery ||
+          a.action.toLowerCase().includes(auditQuery.trim().toLowerCase()) ||
+          a.by.toLowerCase().includes(auditQuery.trim().toLowerCase()),
+      );
+  const effectiveAuditTotalPages = isRemoteAudit ? auditTotalPages : Math.max(1, Math.ceil(filteredAudit.length / 20));
+  const effectiveAuditTotal = isRemoteAudit ? auditTotal : filteredAudit.length;
+  const pagedAudit = isRemoteAudit ? filteredAudit : filteredAudit.slice((auditPage - 1) * 20, auditPage * 20);
 
   const branchOptions = ["كل الفروع", ...branches.map((b) => b.name)];
 
@@ -1882,33 +1956,177 @@ function AdminSettings() {
         </form>
       )}
 
-      {/* Tab 6: Audit Log */}
+      {/* Tab 6: Staff Security & Active Sessions */}
+      {tab === "security" && (
+        <div className="grid gap-6 lg:grid-cols-2">
+          <Panel title="تغيير كلمة المرور الخاصة بي">
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (!pwForm.current || pwForm.next.length < 8) {
+                  toast.error("أدخل كلمة المرور الحالية وكلمة مرور جديدة (8 أحرف على الأقل)");
+                  return;
+                }
+                if (pwForm.next !== pwForm.confirm) {
+                  toast.error("كلمتا المرور غير متطابقتين");
+                  return;
+                }
+                setPwBusy(true);
+                try {
+                  await staffAuth.changePassword(pwForm.current, pwForm.next);
+                  setPwForm({ current: "", next: "", confirm: "" });
+                  toast.success("تم تحديث كلمة المرور بنجاح");
+                } catch (err) {
+                  toast.error(err instanceof ApiProblemError ? err.messageAr : "تعذر تغيير كلمة المرور");
+                } finally {
+                  setPwBusy(false);
+                }
+              }}
+              className="space-y-4"
+            >
+              <label className="block text-sm font-semibold">
+                كلمة المرور الحالية
+                <input
+                  type="password"
+                  dir="ltr"
+                  value={pwForm.current}
+                  onChange={(e) => setPwForm((p) => ({ ...p, current: e.target.value }))}
+                  className={`${inputCls} mt-1 w-full text-right`}
+                />
+              </label>
+              <label className="block text-sm font-semibold">
+                كلمة المرور الجديدة
+                <input
+                  type="password"
+                  dir="ltr"
+                  value={pwForm.next}
+                  onChange={(e) => setPwForm((p) => ({ ...p, next: e.target.value }))}
+                  className={`${inputCls} mt-1 w-full text-right`}
+                />
+              </label>
+              <label className="block text-sm font-semibold">
+                تأكيد كلمة المرور الجديدة
+                <input
+                  type="password"
+                  dir="ltr"
+                  value={pwForm.confirm}
+                  onChange={(e) => setPwForm((p) => ({ ...p, confirm: e.target.value }))}
+                  className={`${inputCls} mt-1 w-full text-right`}
+                />
+              </label>
+              <Button type="submit" variant="gold" disabled={pwBusy || !getAccessToken("staff")} className="h-11 w-full">
+                <KeyRound className="h-4 w-4" /> {pwBusy ? "جارٍ التحديث..." : "تحديث كلمة المرور"}
+              </Button>
+            </form>
+          </Panel>
+
+          <Panel title="الجلسات النشطة">
+            <div className="mb-3 flex items-center justify-between">
+              <p className="text-xs text-muted-foreground">الأجهزة والمتصفحات المسجل الدخول منها حالياً لحسابك.</p>
+              <Button type="button" variant="outline" size="sm" onClick={() => void loadSessions()} disabled={sessionsLoading}>
+                <RotateCcw className="h-4 w-4" /> تحديث
+              </Button>
+            </div>
+            {sessionsLoading ? (
+              <p className="py-6 text-center text-sm text-muted-foreground">جارٍ تحميل الجلسات...</p>
+            ) : sessions.length ? (
+              <ul className="divide-y divide-border text-sm">
+                {sessions.map((s) => (
+                  <li key={s.id} className="flex items-center justify-between gap-3 py-3">
+                    <div className="min-w-0">
+                      <div className="truncate font-bold">
+                        {s.userAgent || "جلسة نشطة"}
+                        {s.current && <span className="mr-2 rounded-full bg-gold/20 px-2 py-0.5 text-xs text-brown-deep">الحالية</span>}
+                      </div>
+                      <div className="text-xs text-muted-foreground" suppressHydrationWarning>
+                        {s.ip || "—"} • {new Date(s.createdAt).toLocaleString("en-GB")}
+                      </div>
+                    </div>
+                    {!s.current && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="text-destructive"
+                        onClick={async () => {
+                          try {
+                            await staffAuth.revokeSession(s.id);
+                            setSessions((cur) => cur.filter((x) => x.id !== s.id));
+                            toast.success("تم إنهاء الجلسة");
+                          } catch (err) {
+                            toast.error(err instanceof ApiProblemError ? err.messageAr : "تعذر إنهاء الجلسة");
+                          }
+                        }}
+                      >
+                        <Trash2 className="h-4 w-4" /> إنهاء
+                      </Button>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="py-6 text-center text-sm text-muted-foreground">لا توجد جلسات نشطة متاحة</p>
+            )}
+          </Panel>
+        </div>
+      )}
+
+      {/* Tab 7: Audit Log */}
       {tab === "audit" && (
         <Panel title="سجل العمليات الحساسة">
           <div className="relative mb-4">
             <input
               aria-label="بحث سجل العمليات"
               value={auditQuery}
-              onChange={(e) => setAuditQuery(e.target.value)}
+              onChange={(e) => { setAuditQuery(e.target.value); setAuditPage(1); }}
               placeholder="بحث في العمليات أو اسم المستخدم..."
               className={`${inputCls} w-full rounded-xl pl-10`}
             />
             <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
           </div>
-          {filteredAudit.length ? (
-            <ul className="divide-y divide-border text-sm">
-              {filteredAudit.slice(0, 50).map((a, i) => (
-                <li key={i} className="flex flex-wrap items-center justify-between gap-2 py-2.5">
-                  <div>
-                    <b className="text-foreground">{a.action}</b>
-                    <span className="mr-2 text-xs text-muted-foreground">— {a.by}</span>
-                  </div>
-                  <span className="text-xs text-muted-foreground" suppressHydrationWarning>
-                    {new Date(a.at).toLocaleString("ar-EG")}
-                  </span>
-                </li>
-              ))}
-            </ul>
+          {auditLoading ? (
+            <p className="py-6 text-center text-sm text-muted-foreground">جارٍ تحميل السجل...</p>
+          ) : pagedAudit.length ? (
+            <>
+              <ul className="divide-y divide-border text-sm">
+                {pagedAudit.map((a, i) => (
+                  <li key={i} className="flex flex-wrap items-center justify-between gap-2 py-2.5">
+                    <div>
+                      <b className="text-foreground">{a.action}</b>
+                      <span className="mr-2 text-xs text-muted-foreground">— {a.by}</span>
+                    </div>
+                    <span className="text-xs text-muted-foreground" suppressHydrationWarning>
+                      {new Date(a.at).toLocaleString("en-GB")}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+              <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-border pt-4 text-xs">
+                <span className="text-muted-foreground">
+                  صفحة {auditPage} من {effectiveAuditTotalPages} — إجمالي {effectiveAuditTotal} عملية
+                </span>
+                <div className="flex items-center gap-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={auditPage <= 1 || auditLoading}
+                    onClick={() => setAuditPage((p) => Math.max(1, p - 1))}
+                  >
+                    <ChevronRight className="h-4 w-4" /> السابق
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={auditPage >= effectiveAuditTotalPages || auditLoading}
+                    onClick={() => setAuditPage((p) => Math.min(effectiveAuditTotalPages, p + 1))}
+                  >
+                    التالي <ChevronLeft className="h-4 w-4" />
+                  </Button>
+                </div>
+              </div>
+            </>
           ) : (
             <p className="py-6 text-center text-sm text-muted-foreground">لا توجد عمليات مسجلة بعد</p>
           )}

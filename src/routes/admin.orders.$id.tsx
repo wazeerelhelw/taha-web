@@ -216,7 +216,7 @@ async function downloadOrderReceipt(o: Order, contactInfo = contact) {
   ctx.stroke();
 
   const metas = [
-    { k: "تاريخ الطلب", v: new Date(o.createdAt).toLocaleDateString("ar-EG", { year: "numeric", month: "short", day: "numeric" }) },
+    { k: "تاريخ الطلب", v: new Date(o.createdAt).toLocaleDateString("en-GB", { year: "numeric", month: "short", day: "numeric" }) },
     { k: "الفرع", v: o.branch || "—" },
     { k: "طريقة الدفع", v: paymentLabels[o.payment] },
     { k: "المصدر", v: sourceLabels[o.source] },
@@ -456,7 +456,7 @@ async function downloadOrderReceipt(o: Order, contactInfo = contact) {
   ctx.fillText(`${contactInfo.web}   •   ${contactInfo.email}   •   ${contactInfo.phone}`, W / 2, y + 26);
   ctx.fillStyle = "#9c8b78";
   ctx.font = `500 10.5px ${FONT}`;
-  ctx.fillText(`تم إصدار الإيصال إلكترونياً — ${new Date().toLocaleString("ar-EG")}`, W / 2, y + 48);
+  ctx.fillText(`تم إصدار الإيصال إلكترونياً — ${new Date().toLocaleString("en-GB")}`, W / 2, y + 48);
 
   const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
   if (!blob) return;
@@ -668,7 +668,7 @@ function AdminOrderDetails() {
           </Link>
         </Button>
         <span className="text-xs text-muted-foreground" suppressHydrationWarning>
-          تاريخ الإنشاء: {new Date(o.createdAt).toLocaleString("ar-EG")}
+          تاريخ الإنشاء: {new Date(o.createdAt).toLocaleString("en-GB")}
         </span>
       </div>
 
@@ -843,7 +843,7 @@ function AdminOrderDetails() {
                       <span className="mr-2 text-xs text-muted-foreground">— {h.by}</span>
                     </div>
                     <span className="text-[11px] text-muted-foreground" suppressHydrationWarning>
-                      {new Date(h.at).toLocaleString("ar-EG")}
+                      {new Date(h.at).toLocaleString("en-GB")}
                     </span>
                   </li>
                 ))}

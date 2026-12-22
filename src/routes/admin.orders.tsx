@@ -3,7 +3,7 @@ import { RotateCcw, Search } from "lucide-react";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { inputCls, PageHead, StatusBadge, tableCls } from "@/components/admin/ui";
-import { CreateRecord, RecordActions, RecordArchive } from "@/components/admin/RecordControls";
+import { CreateRecord, RecordActions } from "@/components/admin/RecordControls";
 import { ExcelActions } from "@/components/admin/ExcelActions";
 import { fmt, paymentLabels, statusLabels, type OrderStatus } from "@/lib/data";
 import { useStore } from "@/lib/store";
@@ -23,7 +23,7 @@ function OrdersLayout() {
 }
 const tabs: (OrderStatus | "all")[] = ["all", "new", "confirmed", "preparing", "delivering", "done", "cancelled"];
 const sourceLabels: Record<string, string> = { website: "الموقع", app: "التطبيق", phone: "الهاتف" };
-const time = (iso: string) => new Date(iso).toLocaleString("ar-EG");
+const time = (iso: string) => new Date(iso).toLocaleString("en-GB");
 function Orders() {
   const { orders, branches } = useStore();
   const navigate = useNavigate();
@@ -46,8 +46,7 @@ function Orders() {
 
   return <>
     <PageHead title="إدارة الطلبات"><CreateRecord kind="orders" /></PageHead>
-    <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-      <RecordArchive kind="orders" />
+    <div className="mb-4 flex flex-wrap items-center justify-end gap-2">
       <ExcelActions kind="orders" rows={list} />
     </div>
     <div className="mb-4 flex flex-wrap gap-2 rounded-2xl border border-border bg-card p-2 shadow-card">{tabs.map((t) => <button key={t} onClick={() => setTab(t)} className={`rounded-full px-4 py-2 text-sm font-bold ${tab === t ? "bg-gold-grad text-brown-deep" : "hover:bg-secondary"}`}>{t === "all" ? "كل الطلبات" : statusLabels[t]} ({t === "all" ? orders.length : orders.filter((o) => o.status === t).length})</button>)}</div>

@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button";
 import { inputCls, PageHead, tableCls } from "@/components/admin/ui";
 import { fmt } from "@/lib/data";
 import { useStore } from "@/lib/store";
-import { CreateRecord, RecordActions, RecordArchive } from "@/components/admin/RecordControls";
+import { CreateRecord, RecordActions } from "@/components/admin/RecordControls";
 import { ExcelActions } from "@/components/admin/ExcelActions";
 
 export const Route = createFileRoute("/admin/customers")({
@@ -43,8 +43,7 @@ function CustomersAdmin() {
   return (
     <>
       <PageHead title="العملاء"><CreateRecord kind="customers" /></PageHead>
-      <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-        <RecordArchive kind="customers" />
+      <div className="mb-4 flex flex-wrap items-center justify-end gap-2">
         <ExcelActions kind="customers" rows={list} />
       </div>
       <div className="mb-4 flex flex-wrap items-center gap-2 rounded-2xl border border-border bg-card p-3 shadow-card">

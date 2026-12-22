@@ -1,8 +1,11 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
+import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { CategoryStrip, FeaturesStrip, SectionTitle } from "@/components/site/Shared";
 import { HeroSlider } from "@/components/site/HeroSlider";
 import { ProductCard } from "@/components/site/ProductCard";
+import { mapApiProduct, storefrontApi } from "@/lib/api/storefront";
+import type { Product } from "@/lib/data";
 import { img } from "@/lib/images";
 import { useStore } from "@/lib/store";
 
@@ -22,7 +25,29 @@ export const Route = createFileRoute("/")({
 
 function Index() {
   const { visibleProducts: products, coupons, backendOnline } = useStore();
-  const best = products.filter((p) => p.group === "eastern").slice(0, 4);
+  const [apiBest, setApiBest] = useState<Product[] | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    storefrontApi
+      .getProducts({ sort: "bestSelling", limit: 4 })
+      .then((res) => {
+        if (!cancelled && res.data.length > 0) {
+          setApiBest(res.data.map((p) => mapApiProduct(p)));
+        }
+      })
+      .catch(() => {
+        /* fallback to local sorting when offline */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const fallbackBest = [...products]
+    .sort((a, b) => Number(b.tags.includes("best")) - Number(a.tags.includes("best")) || b.reviews - a.reviews)
+    .slice(0, 4);
+  const best = apiBest ?? fallbackBest;
   const promo = coupons[0];
   return (
     <>

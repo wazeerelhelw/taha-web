@@ -3,7 +3,7 @@ import { RotateCcw, Search } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
-import { CreateRecord, RecordActions, RecordArchive } from "@/components/admin/RecordControls";
+import { CreateRecord, RecordActions } from "@/components/admin/RecordControls";
 import { ExcelActions } from "@/components/admin/ExcelActions";
 import { inputCls, PageHead, StockBadge, tableCls } from "@/components/admin/ui";
 import { useCatalogTaxonomies } from "@/lib/catalog-taxonomies";
@@ -119,8 +119,7 @@ function Inventory() {
   return (
     <>
       <PageHead title="إدارة المخزون"><CreateRecord kind="products" /></PageHead>
-      <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-        <RecordArchive kind="products" />
+      <div className="mb-4 flex flex-wrap items-center justify-end gap-2">
         <ExcelActions kind="products" rows={list} fileName={`abutaha-inventory-${new Date().toISOString().slice(0, 10)}.xlsx`} />
       </div>
       <div className="mb-4 grid grid-cols-3 gap-2 rounded-2xl border border-border bg-card p-2 shadow-card">
@@ -143,12 +142,12 @@ function Inventory() {
                 </span>
                 <span className="text-xs text-muted-foreground" suppressHydrationWarning>
                   {m.actorName ? `${m.actorName} • ` : ""}
-                  {new Date(m.createdAt).toLocaleString("ar-EG")}
+                  {new Date(m.createdAt).toLocaleString("en-GB")}
                 </span>
               </li>
             ))
           ) : audit.length ? (
-            audit.map((a, i) => <li key={i}>{new Date(a.at).toLocaleString("ar-EG")} — {a.action} — {a.by}</li>)
+            audit.map((a, i) => <li key={i}>{new Date(a.at).toLocaleString("en-GB")} — {a.action} — {a.by}</li>)
           ) : (
             <li className="text-muted-foreground">لا توجد حركات بعد</li>
           )}

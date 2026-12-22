@@ -1,12 +1,12 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
-import { Eye, EyeOff, Heart, LogOut, MapPin, Package, RotateCcw, Star, Trash2, User } from "lucide-react";
+import { Bell, CheckCheck, Eye, EyeOff, Heart, LogOut, MapPin, Package, RotateCcw, Star, Trash2, User } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Price } from "@/components/site/Shared";
 import { ProductCard } from "@/components/site/ProductCard";
 import { ApiProblemError, fromMinor, getAccessToken, isNetworkError, onSessionExpired } from "@/lib/api/client";
-import { accountApi, type CustomerAddress, type MyOrderSummary } from "@/lib/api/account";
+import { accountApi, type CustomerAddress, type CustomerNotification, type MyOrderSummary } from "@/lib/api/account";
 import { customerAuth } from "@/lib/api/auth";
 import { storefrontApi, type ApiDeliveryZone } from "@/lib/api/storefront";
 import { onWsInvalidate } from "@/lib/api/ws";
@@ -28,9 +28,10 @@ export const Route = createFileRoute("/account")({
 });
 
 const input = "h-11 w-full rounded-xl border border-border bg-card px-3 text-sm outline-none focus:border-gold";
-type Tab = "orders" | "addresses" | "favorites" | "profile";
+type Tab = "orders" | "notifications" | "addresses" | "favorites" | "profile";
 const tabs: { id: Tab; label: string; icon: typeof User }[] = [
   { id: "orders", label: "طلباتي", icon: Package },
+  { id: "notifications", label: "الإشعارات", icon: Bell },
   { id: "addresses", label: "عناويني", icon: MapPin },
   { id: "favorites", label: "المفضلة", icon: Heart },
   { id: "profile", label: "الملف الشخصي", icon: User },
@@ -41,6 +42,27 @@ const CUSTOMER_LOGGED_OUT_KEY = "abutaha-customer-logged-out-v1";
 function Account() {
   const { user, login, logout } = useStore();
   const [tab, setTab] = useState<Tab>("orders");
+  const [unreadCount, setUnreadCount] = useState(0);
+
+  useEffect(() => {
+    if (!user || !getAccessToken("customer")) {
+      setUnreadCount(0);
+      return;
+    }
+    let cancelled = false;
+    const refreshCount = () => {
+      accountApi
+        .getUnreadNotificationsCount()
+        .then((res) => { if (!cancelled) setUnreadCount(res.count ?? 0); })
+        .catch(() => {});
+    };
+    refreshCount();
+    const unsub = onWsInvalidate(["notifications"], refreshCount);
+    return () => {
+      cancelled = true;
+      unsub();
+    };
+  }, [user?.phone]);
 
   useEffect(() => {
     let cancelled = false;
@@ -83,6 +105,9 @@ function Account() {
           {tabs.map((t) => (
             <button key={t.id} onClick={() => setTab(t.id)} className={`flex min-h-11 shrink-0 items-center gap-2 rounded-xl px-3 font-semibold ${tab === t.id ? "bg-secondary text-brown" : "hover:bg-secondary/60"}`}>
               <t.icon className="h-5 w-5 text-gold" /> {t.label}
+              {t.id === "notifications" && unreadCount > 0 && (
+                <span className="mr-auto rounded-full bg-gold px-2 py-0.5 text-xs font-extrabold text-brown-deep">{unreadCount}</span>
+              )}
             </button>
           ))}
           <button
@@ -104,6 +129,7 @@ function Account() {
       </aside>
       <section>
         {tab === "orders" && <Orders />}
+        {tab === "notifications" && <NotificationsTab onUnreadChange={setUnreadCount} />}
         {tab === "addresses" && <Addresses />}
         {tab === "favorites" && <Favorites />}
         {tab === "profile" && <Profile />}
@@ -395,7 +421,7 @@ function Orders() {
       ) : (
         <ul className="space-y-4">{list.map((o) => (
           <li key={o.id} className="flex flex-wrap items-center gap-4 rounded-2xl border border-border bg-card p-5 shadow-card">
-            <div className="flex-1"><b className="text-lg">طلب #{o.id}</b><div className="text-sm text-muted-foreground">{new Date(o.createdAt).toLocaleString("ar-EG")} — {o.count} منتج</div></div>
+            <div className="flex-1"><b className="text-lg">طلب #{o.id}</b><div className="text-sm text-muted-foreground">{new Date(o.createdAt).toLocaleString("en-GB")} — {o.count} منتج</div></div>
             <span className="rounded-full bg-secondary px-3 py-1 text-sm font-bold text-brown">{statusLabels[o.status] ?? o.status}</span>
             <Price value={o.total} />
             <Button asChild variant="cream" size="sm" className="h-10"><Link to="/orders/$id" params={{ id: o.trackId }}>تتبع</Link></Button>
@@ -519,16 +545,24 @@ function Favorites() {
 }
 
 function Profile() {
-  const { user, login } = useStore();
+  const { user, login, logout } = useStore();
   const [f, setF] = useState(user!);
   const [busy, setBusy] = useState(false);
+  const [newPhone, setNewPhone] = useState("");
+  const [phoneCode, setPhoneCode] = useState("");
+  const [phoneStep, setPhoneStep] = useState<"idle" | "verify">("idle");
+  const [phoneBusy, setPhoneBusy] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deleteBusy, setDeleteBusy] = useState(false);
+  const hasApiSession = Boolean(getAccessToken("customer"));
+
   return (
     <>
       <h1 className="mb-6 text-3xl font-extrabold">الملف الشخصي</h1>
       <form
         onSubmit={async (e) => {
           e.preventDefault();
-          if (getAccessToken("customer")) {
+          if (hasApiSession) {
             setBusy(true);
             try {
               const updated = await accountApi.updateProfile({ name: f.name.trim(), email: f.email.trim() || null });
@@ -548,10 +582,236 @@ function Profile() {
         className="grid max-w-xl gap-4 rounded-2xl border border-border bg-card p-6 shadow-card"
       >
         <label className="text-sm font-semibold">الاسم<input className={`${input} mt-1`} value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} /></label>
-        <label className="text-sm font-semibold">رقم الموبايل<input dir="ltr" disabled={Boolean(getAccessToken("customer"))} className={`${input} mt-1 text-right disabled:opacity-60`} value={f.phone} onChange={(e) => setF({ ...f, phone: e.target.value })} /></label>
+        <label className="text-sm font-semibold">رقم الموبايل<input dir="ltr" disabled={hasApiSession} className={`${input} mt-1 text-right disabled:opacity-60`} value={f.phone} onChange={(e) => setF({ ...f, phone: e.target.value })} /></label>
         <label className="text-sm font-semibold">البريد الإلكتروني<input type="email" dir="ltr" className={`${input} mt-1 text-right`} value={f.email} onChange={(e) => setF({ ...f, email: e.target.value })} /></label>
         <Button type="submit" variant="gold" disabled={busy} className="h-12">{busy ? "جارٍ الحفظ..." : "حفظ التغييرات"}</Button>
       </form>
+
+      {hasApiSession && (
+        <div className="mt-6 grid max-w-xl gap-6">
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (!/^01\d{9}$/.test(newPhone.trim())) {
+                toast.error("أدخل رقم موبايل مصري صحيح");
+                return;
+              }
+              setPhoneBusy(true);
+              try {
+                if (phoneStep === "idle") {
+                  await accountApi.changePhone(newPhone.trim());
+                  setPhoneStep("verify");
+                  toast.success("تم إرسال رمز التحقق إلى الرقم الجديد");
+                } else {
+                  if (!phoneCode.trim()) {
+                    toast.error("أدخل رمز التحقق");
+                    return;
+                  }
+                  await accountApi.changePhone(newPhone.trim(), phoneCode.trim());
+                  const me = await customerAuth.getMe();
+                  login({ name: me.name, phone: me.phone, email: me.email ?? "" });
+                  setF({ name: me.name, phone: me.phone, email: me.email ?? "" });
+                  setNewPhone("");
+                  setPhoneCode("");
+                  setPhoneStep("idle");
+                  toast.success("تم تحديث رقم الموبايل بنجاح");
+                }
+              } catch (err) {
+                toast.error(err instanceof ApiProblemError ? err.messageAr : "تعذر تحديث رقم الموبايل");
+              } finally {
+                setPhoneBusy(false);
+              }
+            }}
+            className="grid gap-3 rounded-2xl border border-border bg-card p-6 shadow-card"
+          >
+            <h2 className="text-lg font-extrabold">تغيير رقم الموبايل</h2>
+            <label className="text-sm font-semibold">
+              رقم الموبايل الجديد
+              <input
+                dir="ltr"
+                inputMode="numeric"
+                maxLength={11}
+                disabled={phoneStep === "verify"}
+                placeholder="01xxxxxxxxx"
+                className={`${input} mt-1 text-right disabled:opacity-60`}
+                value={newPhone}
+                onChange={(e) => setNewPhone(e.target.value.replace(/\D/g, "").slice(0, 11))}
+              />
+            </label>
+            {phoneStep === "verify" && (
+              <label className="text-sm font-semibold">
+                رمز التحقق
+                <input
+                  dir="ltr"
+                  inputMode="numeric"
+                  placeholder="أدخل رمز التحقق"
+                  className={`${input} mt-1 text-right`}
+                  value={phoneCode}
+                  onChange={(e) => setPhoneCode(e.target.value)}
+                />
+              </label>
+            )}
+            <div className="flex gap-2">
+              <Button type="submit" variant="brown" disabled={phoneBusy} className="h-11 flex-1">
+                {phoneBusy ? "جارٍ التنفيذ..." : phoneStep === "idle" ? "إرسال رمز التحقق" : "تأكيد تغيير الرقم"}
+              </Button>
+              {phoneStep === "verify" && (
+                <Button type="button" variant="outline" className="h-11" onClick={() => { setPhoneStep("idle"); setPhoneCode(""); }}>
+                  إلغاء
+                </Button>
+              )}
+            </div>
+          </form>
+
+          <div className="rounded-2xl border border-destructive/30 bg-destructive/5 p-6">
+            <h2 className="text-lg font-extrabold text-destructive">حذف الحساب</h2>
+            <p className="mt-1 text-sm text-muted-foreground">سيتم حذف حسابك وإخفاء بياناتك الشخصية بشكل دائم ولا يمكن التراجع عن هذا الإجراء.</p>
+            {!confirmDelete ? (
+              <Button type="button" variant="outline" className="mt-4 h-10 border-destructive/40 text-destructive hover:bg-destructive/10" onClick={() => setConfirmDelete(true)}>
+                <Trash2 className="h-4 w-4" /> حذف حسابي
+              </Button>
+            ) : (
+              <div className="mt-4 flex flex-wrap gap-2">
+                <Button
+                  type="button"
+                  variant="destructive"
+                  disabled={deleteBusy}
+                  className="h-10"
+                  onClick={async () => {
+                    setDeleteBusy(true);
+                    try {
+                      await accountApi.deleteAccount();
+                      try { sessionStorage.setItem(CUSTOMER_LOGGED_OUT_KEY, "1"); } catch { /* ignore */ }
+                      logout();
+                      toast.success("تم حذف الحساب");
+                    } catch (err) {
+                      toast.error(err instanceof ApiProblemError ? err.messageAr : "تعذر حذف الحساب");
+                    } finally {
+                      setDeleteBusy(false);
+                    }
+                  }}
+                >
+                  {deleteBusy ? "جارٍ الحذف..." : "تأكيد الحذف النهائي"}
+                </Button>
+                <Button type="button" variant="outline" className="h-10" onClick={() => setConfirmDelete(false)}>إلغاء</Button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
+
+function NotificationsTab({ onUnreadChange }: { onUnreadChange: (count: number) => void }) {
+  const [items, setItems] = useState<CustomerNotification[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [unreadOnly, setUnreadOnly] = useState(false);
+  const [busyAll, setBusyAll] = useState(false);
+
+  const load = async (onlyUnread = unreadOnly) => {
+    if (!getAccessToken("customer")) {
+      setItems([]);
+      setLoading(false);
+      return;
+    }
+    try {
+      const [listRes, countRes] = await Promise.all([
+        accountApi.listNotifications({ limit: 30, ...(onlyUnread ? { unread: true } : {}) }),
+        accountApi.getUnreadNotificationsCount(),
+      ]);
+      setItems(listRes.data ?? []);
+      onUnreadChange(countRes.count ?? 0);
+    } catch {
+      /* ignore */
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    setLoading(true);
+    void load(unreadOnly);
+    const unsub = onWsInvalidate(["notifications"], () => {
+      void load(unreadOnly);
+    });
+    return () => unsub();
+  }, [unreadOnly]);
+
+  const markRead = async (n: CustomerNotification) => {
+    if (n.readAt) return;
+    try {
+      const updated = await accountApi.markNotificationRead(n.id);
+      setItems((cur) => cur.map((x) => (x.id === n.id ? updated : x)));
+      const c = await accountApi.getUnreadNotificationsCount();
+      onUnreadChange(c.count ?? 0);
+    } catch {
+      /* ignore */
+    }
+  };
+
+  const markAll = async () => {
+    setBusyAll(true);
+    try {
+      await accountApi.markAllNotificationsRead();
+      setItems((cur) => cur.map((x) => ({ ...x, readAt: x.readAt ?? new Date().toISOString() })));
+      onUnreadChange(0);
+      toast.success("تم تحديد جميع الإشعارات كمقروءة");
+    } catch (err) {
+      toast.error(err instanceof ApiProblemError ? err.messageAr : "تعذر تحديث الإشعارات");
+    } finally {
+      setBusyAll(false);
+    }
+  };
+
+  return (
+    <>
+      <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
+        <h1 className="text-3xl font-extrabold">الإشعارات</h1>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button type="button" variant={!unreadOnly ? "gold" : "outline"} size="sm" onClick={() => setUnreadOnly(false)}>الكل</Button>
+          <Button type="button" variant={unreadOnly ? "gold" : "outline"} size="sm" onClick={() => setUnreadOnly(true)}>غير المقروءة</Button>
+          <Button type="button" variant="outline" size="sm" disabled={busyAll || !items.some((x) => !x.readAt)} onClick={markAll}>
+            <CheckCheck className="h-4 w-4" /> تحديد الكل كمقروء
+          </Button>
+        </div>
+      </div>
+
+      {loading ? (
+        <p className="py-10 text-center text-muted-foreground">جارٍ تحميل الإشعارات...</p>
+      ) : !getAccessToken("customer") ? (
+        <Empty icon={Bell} text="سجّل الدخول لعرض إشعارات طلباتك." />
+      ) : items.length === 0 ? (
+        <Empty icon={Bell} text={unreadOnly ? "لا توجد إشعارات غير مقروءة." : "لا توجد إشعارات بعد."} />
+      ) : (
+        <ul className="space-y-3">
+          {items.map((n) => (
+            <li
+              key={n.id}
+              onClick={() => void markRead(n)}
+              className={`cursor-pointer rounded-2xl border p-4 shadow-card transition ${
+                n.readAt ? "border-border bg-card" : "border-gold/60 bg-secondary/40"
+              }`}
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <div className="flex items-center gap-2">
+                    {!n.readAt && <span className="h-2.5 w-2.5 rounded-full bg-gold" />}
+                    <b className="text-base">{n.title}</b>
+                  </div>
+                  <p className="mt-1 text-sm text-muted-foreground">{n.body}</p>
+                </div>
+                <span className="shrink-0 text-xs text-muted-foreground" suppressHydrationWarning>
+                  {new Date(n.createdAt).toLocaleString("en-GB")}
+                </span>
+              </div>
+              {n.orderNumber && (
+                <div className="mt-2 text-xs font-bold text-gold">طلب #{n.orderNumber}</div>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
     </>
   );
 }

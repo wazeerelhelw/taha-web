@@ -8,7 +8,7 @@ import { Switch } from "@/components/ui/switch";
 import { inputCls, PageHead, StockBadge, tableCls } from "@/components/admin/ui";
 import { fmt, isProductApplicationVisible, isProductVisible } from "@/lib/data";
 import { useCatalogTaxonomies } from "@/lib/catalog-taxonomies";
-import { CreateRecord, RecordActions, RecordArchive } from "@/components/admin/RecordControls";
+import { CreateRecord, RecordActions } from "@/components/admin/RecordControls";
 import { ExcelActions } from "@/components/admin/ExcelActions";
 import { useStore } from "@/lib/store";
 
@@ -90,8 +90,7 @@ function AdminProducts() {
         </div>
       </PageHead>
       <p className="mb-4 text-sm text-muted-foreground">الظهور في التطبيق مستقل عن المتجر. يُحفظ هذا الإعداد لتطبيق مستقبلي، ولن يؤثر على تطبيق منفصل حتى يتم ربطه.</p>
-      <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-        <RecordArchive kind="products" />
+      <div className="mb-4 flex flex-wrap items-center justify-end gap-2">
         <ExcelActions kind="products" rows={list} />
       </div>
       <div className="mb-4 flex flex-wrap items-center gap-2 rounded-2xl border border-border bg-card p-3 shadow-card">

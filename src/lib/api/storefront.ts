@@ -150,9 +150,39 @@ export type CartQuoteResponse = {
   canCheckout: boolean;
 };
 
+export type DeliverySlotAvailability = {
+  id: string;
+  date: string;
+  slot: "12-15" | "15-18" | "18-21";
+  start: string;
+  end: string;
+  labelAr: string;
+  available: boolean;
+  reason?: string | null;
+  reasonAr?: string | null;
+};
+
+export type DeliveryDayAvailability = {
+  date: string;
+  slots: DeliverySlotAvailability[];
+};
+
+export type DeliveryAvailabilityResponse = {
+  branchId: string;
+  zoneId?: string;
+  timezone: string;
+  data: DeliveryDayAvailability[];
+};
+
 export type CreateOrderInput = {
   customer: { name: string; phone: string; email?: string | null };
-  delivery: { zoneId: string; address: string; branchId: string; slot: "asap" | "12-15" | "15-18" | "18-21" };
+  delivery: {
+    zoneId: string;
+    address: string;
+    branchId: string;
+    slot?: "asap" | "12-15" | "15-18" | "18-21";
+    slotId?: string;
+  };
   notes?: string | null;
   paymentMethod: "cod" | "card" | "wallet";
   items: QuoteCartItemInput[];
@@ -293,6 +323,8 @@ export const storefrontApi = {
   getBranches: (city?: "cairo" | "giza") =>
     apiRequest<{ data: ApiBranch[] }>("/api/v1/branches", { query: city ? { city } : undefined }),
   getDeliveryZones: () => apiRequest<{ data: ApiDeliveryZone[] }>("/api/v1/delivery-zones"),
+  getDeliveryAvailability: (query: { branchId: string; zoneId?: string; from?: string; days?: number }) =>
+    apiRequest<DeliveryAvailabilityResponse>("/api/v1/delivery-availability", { query }),
   getHeroSlides: () => apiRequest<{ data: ApiHeroSlide[] }>("/api/v1/hero-slides"),
   getOffers: () => apiRequest<{ data: ApiOffer[] }>("/api/v1/offers"),
   quoteCart: (body: { items: QuoteCartItemInput[]; couponCode?: string | null; zoneId?: string | null }) =>

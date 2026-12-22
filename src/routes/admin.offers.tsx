@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button";
 import { inputCls, PageHead, tableCls } from "@/components/admin/ui";
 import { fmt } from "@/lib/data";
 import { useStore } from "@/lib/store";
-import { CreateRecord, RecordActions, RecordArchive } from "@/components/admin/RecordControls";
+import { CreateRecord, RecordActions } from "@/components/admin/RecordControls";
 import { ExcelActions } from "@/components/admin/ExcelActions";
 
 export const Route = createFileRoute("/admin/offers")({
@@ -42,8 +42,7 @@ function OffersAdmin() {
   return (
     <>
       <PageHead title="العروض والكوبونات"><CreateRecord kind="coupons" /></PageHead>
-      <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-        <RecordArchive kind="coupons" />
+      <div className="mb-4 flex flex-wrap items-center justify-end gap-2">
         <ExcelActions kind="coupons" rows={list} />
       </div>
       <div className="mb-4 flex flex-wrap items-center gap-2 rounded-2xl border border-border bg-card p-3 shadow-card">
@@ -65,7 +64,7 @@ function OffersAdmin() {
       </div>
       <div className="overflow-x-auto rounded-2xl border border-border bg-card shadow-card">
         <table className={tableCls}><thead><tr><th>الكود</th><th>العرض</th><th>الخصم</th><th>الحد الأدنى</th><th>ينتهي في</th><th>الحالة</th><th>الإجراءات</th></tr></thead>
-          <tbody>{list.map((c) => { const active = new Date(c.expires) >= now; return <tr key={c.code}><td dir="ltr" className="text-right font-bold">{c.code}</td><td>{c.title}</td><td>{c.type === "percent" ? `${c.value}%` : `${fmt(c.value)} ج.م`}</td><td>{fmt(c.minOrder)} ج.م</td><td>{new Date(c.expires).toLocaleDateString("ar-EG")}</td><td><span className={`rounded-full px-3 py-1 text-xs font-bold ${active ? "bg-success/15 text-success" : "bg-destructive/15 text-destructive"}`}>{active ? "✓ فعّال" : "✕ منتهي"}</span></td><td><RecordActions kind="coupons" record={c} /></td></tr>; })}</tbody></table>
+          <tbody>{list.map((c) => { const active = new Date(c.expires) >= now; return <tr key={c.code}><td dir="ltr" className="text-right font-bold">{c.code}</td><td>{c.title}</td><td>{c.type === "percent" ? `${c.value}%` : `${fmt(c.value)} ج.م`}</td><td>{fmt(c.minOrder)} ج.م</td><td>{new Date(c.expires).toLocaleDateString("en-GB")}</td><td><span className={`rounded-full px-3 py-1 text-xs font-bold ${active ? "bg-success/15 text-success" : "bg-destructive/15 text-destructive"}`}>{active ? "✓ فعّال" : "✕ منتهي"}</span></td><td><RecordActions kind="coupons" record={c} /></td></tr>; })}</tbody></table>
       </div>
       {!list.length && <p className="p-8 text-center text-muted-foreground">لا توجد كوبونات مطابقة للفلاتر</p>}
     </>

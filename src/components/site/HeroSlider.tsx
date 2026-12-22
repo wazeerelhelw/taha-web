@@ -7,7 +7,7 @@ import { onWsInvalidate } from "@/lib/api/ws";
 import { defaultHeroSlides, useHeroSlides, type HeroSlide as Slide } from "@/lib/hero-slides";
 
 function SlideCta({ slide }: { slide: Slide }) {
-  const cls = "mt-6 h-12 px-12 text-lg";
+  const cls = "mt-6 h-12 rounded-xl px-8 text-base font-bold shadow-gold transition-transform duration-200 hover:scale-[1.02] md:px-10 md:text-lg";
   if (slide.link.kind === "product") {
     return (
       <Button asChild variant="gold" size="lg" className={cls}>
@@ -82,7 +82,7 @@ export function HeroSlider() {
     <section
       aria-roledescription="carousel"
       aria-label="أبرز ما قدّمه أبو طه"
-      className="relative min-h-[340px] overflow-hidden bg-brown-deep md:min-h-[380px]"
+      className="relative min-h-[420px] overflow-hidden bg-brown-deep md:min-h-[470px]"
       onMouseEnter={() => setPaused(true)}
       onMouseLeave={() => setPaused(false)}
       onFocusCapture={() => setPaused(true)}
@@ -112,17 +112,19 @@ export function HeroSlider() {
               src={s.image}
               alt={s.alt}
               loading={idx === 0 ? "eager" : "lazy"}
-              className="absolute inset-y-0 left-0 h-full w-full object-cover md:w-[65%]"
+              className="absolute inset-y-0 left-0 h-full w-full object-cover object-center md:w-[70%]"
             />
-            <div className="absolute inset-0 bg-hero-fade" />
-            <div className="container-site relative flex h-full items-center py-10">
+            <div className="absolute inset-0 bg-brown-deep/55 md:bg-transparent md:bg-hero-fade" />
+            <div className="container-site relative flex h-full items-center pt-10 pb-16 md:pt-12 md:pb-20">
               {on && (
-                <div className="max-w-md animate-hero-in text-center md:text-right">
-                  <h1 className="text-4xl font-extrabold leading-tight text-gold-light md:text-6xl">
-                    {s.title[0]}<br />{s.title[1]}
+                <div className="max-w-xl animate-hero-in text-center md:ps-10 md:text-right">
+                  <h1 className="text-3xl font-extrabold leading-[1.2] text-gold-light drop-shadow-sm sm:text-4xl md:text-5xl">
+                    {s.title[0]}
+                    {s.title[1] ? <><br />{s.title[1]}</> : null}
                   </h1>
-                  <p className="mt-4 text-lg text-brown-foreground md:text-xl">
-                    {s.sub[0]}<br />{s.sub[1]}
+                  <p className="mt-3 text-base leading-relaxed text-brown-foreground/95 md:mt-4 md:text-xl">
+                    {s.sub[0]}
+                    {s.sub[1] ? <><br />{s.sub[1]}</> : null}
                   </p>
                   <SlideCta slide={s} />
                 </div>
@@ -136,32 +138,34 @@ export function HeroSlider() {
         type="button"
         aria-label="الشريحة السابقة"
         onClick={() => go(-1)}
-        className="absolute start-3 top-1/2 z-10 flex h-11 w-11 -translate-y-1/2 items-center justify-center rounded-full border border-border bg-card/90 text-brown shadow-card transition hover:bg-card"
+        className="absolute start-3 top-1/2 z-10 hidden h-10 w-10 -translate-y-1/2 items-center justify-center rounded-full border border-gold/30 bg-brown-deep/75 text-gold-light backdrop-blur-sm transition hover:bg-brown-deep sm:flex md:start-5 md:h-11 md:w-11"
       >
-        <ChevronRight />
+        <ChevronRight className="h-5 w-5" />
       </button>
       <button
         type="button"
         aria-label="الشريحة التالية"
         onClick={() => go(1)}
-        className="absolute end-3 top-1/2 z-10 flex h-11 w-11 -translate-y-1/2 items-center justify-center rounded-full border border-border bg-card/90 text-brown shadow-card transition hover:bg-card"
+        className="absolute end-3 top-1/2 z-10 hidden h-10 w-10 -translate-y-1/2 items-center justify-center rounded-full border border-gold/30 bg-brown-deep/75 text-gold-light backdrop-blur-sm transition hover:bg-brown-deep sm:flex md:end-5 md:h-11 md:w-11"
       >
-        <ChevronLeft />
+        <ChevronLeft className="h-5 w-5" />
       </button>
 
-      <div className="container-site absolute inset-x-0 bottom-7 z-10 flex justify-center gap-1 md:justify-end">
-        {slides.map((s, idx) => (
-          <button
-            key={s.id}
-            type="button"
-            aria-label={`الانتقال إلى ${s.label}`}
-            aria-current={idx === currentIdx}
-            onClick={() => setI(idx)}
-            className="flex h-11 w-6 items-center justify-center"
-          >
-            <span className={`h-2.5 rounded-full transition-all duration-300 ${idx === currentIdx ? "w-6 bg-gold" : "w-2.5 bg-brown-foreground/40 hover:bg-brown-foreground/70"}`} />
-          </button>
-        ))}
+      <div className="container-site absolute inset-x-0 bottom-7 z-10 flex justify-center">
+        <div className="flex items-center gap-1 rounded-full border border-gold/20 bg-brown-deep/65 px-2.5 py-1 backdrop-blur-sm">
+          {slides.map((s, idx) => (
+            <button
+              key={s.id}
+              type="button"
+              aria-label={`الانتقال إلى ${s.label}`}
+              aria-current={idx === currentIdx}
+              onClick={() => setI(idx)}
+              className="flex h-6 items-center justify-center px-1"
+            >
+              <span className={`h-2 rounded-full transition-all duration-300 ${idx === currentIdx ? "w-6 bg-gold" : "w-2 bg-brown-foreground/45 hover:bg-brown-foreground/80"}`} />
+            </button>
+          ))}
+        </div>
       </div>
 
       <div className="absolute -bottom-8 left-0 right-0 h-12 rounded-t-[50%] border-t-4 border-gold bg-background" />

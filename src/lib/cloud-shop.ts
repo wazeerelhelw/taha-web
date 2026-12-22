@@ -22,6 +22,30 @@ const seed = (): Records => ({
 const normalizeAssetUrls = (raw: string) =>
   raw.replace(/\/__l5e\/assets-v1\/[^/"']+\/([^/"']+)/g, "/images/$1");
 
+function parseWeightMultiplier(label: string): number {
+  const normalized = label
+    .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660))
+    .replace(/[٫,]/g, ".")
+    .toLowerCase()
+    .trim();
+
+  const match = normalized.match(/(\d+(?:\.\d+)?)/);
+  if (match) {
+    const num = Number(match[1]);
+    if (Number.isFinite(num) && num > 0) {
+      if (/(?:جرام|جم|\bgr?|\bgrams?)\b/i.test(normalized) || /(?:جرام|جم)/.test(normalized)) {
+        return Math.round((num / 1000) * 1000) / 1000;
+      }
+      return num;
+    }
+  }
+
+  if (normalized.includes("ثلاثة أرباع") || normalized.includes("ثلاث أرباع")) return 0.75;
+  if (normalized.includes("نصف")) return 0.5;
+  if (normalized.includes("ربع")) return 0.25;
+  return 1;
+}
+
 function mapAdminProduct(r: Record<string, unknown>): { rec: StoredRecord; version: number } {
   const sizes = Array.isArray(r["sizes"])
     ? (r["sizes"] as Record<string, unknown>[]).map((s) => ({
@@ -85,6 +109,11 @@ function mapAdminBranch(r: Record<string, unknown>): { rec: StoredRecord; versio
     lng: Number(r["lng"] ?? 31.2357),
     archived: Boolean(r["archivedAt"]),
     ...(r["mapUrl"] ? { mapUrl: String(r["mapUrl"]) } : {}),
+    ...(typeof r["opensAt"] === "string" ? { opensAt: r["opensAt"] } : {}),
+    ...(typeof r["closesAt"] === "string" ? { closesAt: r["closesAt"] } : {}),
+    ...(Array.isArray(r["closedWeekdays"]) ? { closedWeekdays: r["closedWeekdays"] as number[] } : {}),
+    ...(r["slotCapacity"] !== undefined ? { slotCapacity: r["slotCapacity"] === null ? null : Number(r["slotCapacity"]) } : {}),
+    ...(typeof r["ordersCount"] === "number" ? { ordersCount: r["ordersCount"] } : {}),
   };
   return { rec: b, version: Number(r["version"] ?? 1) };
 }
@@ -282,7 +311,7 @@ export function useCloudShop() {
             }));
             const weightsPayload = p.weights?.map((w) => ({
               label: w.slice(0, 30),
-              multiplier: w.includes("نصف") ? 0.5 : w.includes("ربع") ? 0.25 : 1,
+              multiplier: parseWeightMultiplier(w),
             }));
             const addonsPayload = p.addons?.map((a, idx) => ({
               code: a.id && a.id.length <= 20 ? a.id : `ad-${idx + 1}`,
@@ -375,8 +404,9 @@ export function useCloudShop() {
             } else if (wasArchived && change.archived === false) {
               await adminApi.restoreBranch(b.id);
             } else if (change.create) {
+              const slug = b.id.toLowerCase().replace(/[^a-z0-9-]/g, "").slice(0, 30) || `branch-${Date.now()}`;
               await adminApi.createBranch({
-                slug: b.id.slice(0, 30),
+                slug,
                 name: b.name,
                 city: b.city,
                 address: b.address,
@@ -386,6 +416,10 @@ export function useCloudShop() {
                 lng: b.lng,
                 imageUrl: b.image,
                 ...(b.mapUrl ? { mapUrl: b.mapUrl } : {}),
+                ...(b.opensAt ? { opensAt: b.opensAt } : {}),
+                ...(b.closesAt ? { closesAt: b.closesAt } : {}),
+                ...(b.closedWeekdays ? { closedWeekdays: b.closedWeekdays } : {}),
+                ...(b.slotCapacity !== undefined ? { slotCapacity: b.slotCapacity } : {}),
               });
             } else {
               await adminApi.updateBranch(
@@ -400,6 +434,10 @@ export function useCloudShop() {
                   lng: b.lng,
                   imageUrl: b.image,
                   ...(b.mapUrl ? { mapUrl: b.mapUrl } : {}),
+                  ...(b.opensAt ? { opensAt: b.opensAt } : {}),
+                  ...(b.closesAt ? { closesAt: b.closesAt } : {}),
+                  ...(b.closedWeekdays ? { closedWeekdays: b.closedWeekdays } : {}),
+                  ...(b.slotCapacity !== undefined ? { slotCapacity: b.slotCapacity } : {}),
                 },
                 ver,
               );

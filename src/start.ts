@@ -2,7 +2,6 @@ import { createStart, createCsrfMiddleware, createMiddleware } from "@tanstack/r
 
 import { renderErrorPage } from "./lib/error-page";
 import { applySecurityHeaders } from "./lib/security";
-import { attachSupabaseAuth } from "@/integrations/supabase/auth-attacher";
 
 const securityHeadersMiddleware = createMiddleware().server(async ({ next, request }) => {
   const response = await next();
@@ -34,6 +33,5 @@ const csrfMiddleware = createCsrfMiddleware({
 // requestMiddleware runs on every request; functionMiddleware only on server functions, where
 // client sendContext is unvalidated input. Append to these arrays, never replace them.
 export const startInstance = createStart(() => ({
-  functionMiddleware: [attachSupabaseAuth],
   requestMiddleware: [securityHeadersMiddleware, errorMiddleware, csrfMiddleware],
 }));

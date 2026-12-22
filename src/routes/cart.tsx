@@ -1,12 +1,12 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { Banknote, Check, CheckCircle2, CreditCard, Lock, MapPin, ReceiptText, ShoppingBag, Trash2, User, Wallet } from "lucide-react";
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Price, QtyStepper } from "@/components/site/Shared";
 import { accountApi, type CustomerAddress } from "@/lib/api/account";
 import { ApiProblemError, fromMinor, getAccessToken, isNetworkError } from "@/lib/api/client";
-import { storefrontApi, type ApiDeliveryZone, type ApiSiteConfig, type CartQuoteResponse } from "@/lib/api/storefront";
+import { storefrontApi, type ApiDeliveryZone, type ApiSiteConfig, type CartQuoteResponse, type DeliveryDayAvailability } from "@/lib/api/storefront";
 import { applyCoupon, DELIVERY_FEE, paymentLabels, statusLabels, type Order, type OrderStatus } from "@/lib/data";
 import { useStore } from "@/lib/store";
 import { img } from "@/lib/images";
@@ -49,9 +49,18 @@ function CartPage() {
   const [gov, setGov] = useState("");
   const [area, setArea] = useState("");
   const [addressText, setAddressText] = useState("");
+  const [selectedBranchId, setSelectedBranchId] = useState(branches[0]?.id ?? "");
   const [slot, setSlot] = useState<"asap" | "12-15" | "15-18" | "18-21">("asap");
+  const [selectedSlotId, setSelectedSlotId] = useState<string>("asap");
+  const [availability, setAvailability] = useState<DeliveryDayAvailability[]>([]);
   const [quote, setQuote] = useState<CartQuoteResponse | null>(null);
   const idempotencyKeyRef = useRef<string>(crypto.randomUUID());
+
+  useEffect(() => {
+    if (!selectedBranchId && branches[0]?.id) {
+      setSelectedBranchId(branches[0].id);
+    }
+  }, [branches, selectedBranchId]);
 
   useEffect(() => {
     if (!user) return;
@@ -107,6 +116,28 @@ function CartPage() {
 
   const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
   const selectedZone = zones.find((z) => z.city === gov && z.district === area) ?? zones.find((z) => z.city === gov);
+
+  const loadAvailability = useCallback(async (branchId: string, zoneId?: string) => {
+    if (!uuidRegex.test(branchId)) {
+      setAvailability([]);
+      return;
+    }
+    try {
+      const res = await storefrontApi.getDeliveryAvailability({
+        branchId,
+        ...(zoneId && uuidRegex.test(zoneId) ? { zoneId } : {}),
+        days: 7,
+      });
+      setAvailability(res.data ?? []);
+    } catch {
+      setAvailability([]);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!selectedBranchId) return;
+    void loadAvailability(selectedBranchId, selectedZone?.id);
+  }, [selectedBranchId, selectedZone?.id, loadAvailability]);
 
   useEffect(() => {
     if (!cart.length || !cart.every((c) => uuidRegex.test(c.productId))) {
@@ -200,7 +231,14 @@ function CartPage() {
           const created = await storefrontApi.createOrder(
             {
               customer: { name: v("name"), phone: v("phone"), ...(v("email") ? { email: v("email") } : {}) },
-              delivery: { zoneId: matchedZone.id, address: v("address"), branchId: branchObj.id, slot },
+              delivery: {
+                zoneId: matchedZone.id,
+                address: v("address"),
+                branchId: branchObj.id,
+                ...(availability.length > 0 && selectedSlotId !== "asap"
+                  ? { slotId: selectedSlotId }
+                  : { slot }),
+              },
               ...(v("notes") ? { notes: v("notes") } : {}),
               paymentMethod: payment,
               items: cart.map((c) => ({
@@ -246,6 +284,10 @@ function CartPage() {
         } catch (err) {
           if (!isNetworkError(err)) {
             toast.error(err instanceof ApiProblemError ? err.messageAr : "تعذر إتمام الطلب");
+            if (err instanceof ApiProblemError && (err.status === 409 || err.code === "DELIVERY_SLOT_UNAVAILABLE")) {
+              setSelectedSlotId("asap");
+              void loadAvailability(branchObj.id, selectedZone?.id);
+            }
             setSubmitting(false);
             setStep(1);
             return;
@@ -292,7 +334,7 @@ function CartPage() {
               <div className="text-end">
                 <p className="text-xs text-muted-foreground">رقم الطلب</p>
                 <p className="mt-1 text-2xl font-extrabold tracking-wide text-brown" dir="ltr">#{order.id}</p>
-                <time dateTime={order.createdAt} className="mt-1 block text-xs text-muted-foreground">{new Date(order.createdAt).toLocaleString("ar-EG", { day: "numeric", month: "long", year: "numeric", hour: "2-digit", minute: "2-digit" })}</time>
+                <time dateTime={order.createdAt} className="mt-1 block text-xs text-muted-foreground">{new Date(order.createdAt).toLocaleString("en-GB", { day: "numeric", month: "long", year: "numeric", hour: "2-digit", minute: "2-digit" })}</time>
               </div>
             </header>
             <div className="px-5 sm:px-8">
@@ -474,14 +516,53 @@ function CartPage() {
                     </select>
                   </F>
                   <F label="العنوان بالتفصيل" err={errors.address} full><input name="address" value={addressText} onChange={(e) => setAddressText(e.target.value)} placeholder="الشارع، رقم المبنى، الدور، الشقة" aria-invalid={!!errors.address} className={field} /></F>
-                  <F label="الفرع"><select name="branch" className={field}>{branches.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}</select></F>
-                  <F label="موعد التوصيل">
-                    <select name="slot" value={slot} onChange={(e) => setSlot(e.target.value as typeof slot)} className={field}>
-                      <option value="asap">في أقرب وقت</option>
-                      <option value="12-15">12:00 - 3:00 م</option>
-                      <option value="15-18">3:00 - 6:00 م</option>
-                      <option value="18-21">6:00 - 9:00 م</option>
+                  <F label="الفرع">
+                    <select
+                      name="branch"
+                      value={selectedBranchId}
+                      onChange={(e) => {
+                        setSelectedBranchId(e.target.value);
+                        setSelectedSlotId("asap");
+                      }}
+                      className={field}
+                    >
+                      {branches.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
                     </select>
+                  </F>
+                  <F label="موعد التوصيل">
+                    {availability.length > 0 ? (
+                      <select
+                        name="slotId"
+                        value={selectedSlotId}
+                        onChange={(e) => setSelectedSlotId(e.target.value)}
+                        className={field}
+                      >
+                        <option value="asap">في أقرب وقت</option>
+                        {availability.map((day) => (
+                          <optgroup
+                            key={day.date}
+                            label={new Date(`${day.date}T12:00:00`).toLocaleDateString("en-GB", {
+                              weekday: "long",
+                              month: "short",
+                              day: "numeric",
+                            })}
+                          >
+                            {day.slots.map((s) => (
+                              <option key={s.id} value={s.id} disabled={!s.available}>
+                                {s.labelAr}{!s.available && s.reasonAr ? ` (${s.reasonAr})` : ""}
+                              </option>
+                            ))}
+                          </optgroup>
+                        ))}
+                      </select>
+                    ) : (
+                      <select name="slot" value={slot} onChange={(e) => setSlot(e.target.value as typeof slot)} className={field}>
+                        <option value="asap">في أقرب وقت</option>
+                        <option value="12-15">12:00 - 3:00 م</option>
+                        <option value="15-18">3:00 - 6:00 م</option>
+                        <option value="18-21">6:00 - 9:00 م</option>
+                      </select>
+                    )}
                   </F>
                   <F label="ملاحظات إضافية (اختياري)" full><textarea name="notes" rows={3} placeholder="أي ملاحظات خاصة بالطلب أو التوصيل" className={`${field} h-auto py-3`} /></F>
                 </div>
